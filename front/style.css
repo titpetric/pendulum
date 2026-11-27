@@ -280,6 +280,9 @@ button[data-primary]:hover { filter: brightness(1.08); color: var(--accent-ink);
 .editor {
 	display: grid;
 	grid-template-columns: 1fr 6px var(--split, 1fr);
+	width: 100%;
+	max-width: 84rem;
+	margin: 0 auto;
 	background: var(--line);
 	flex: 1;
 	min-height: 0;

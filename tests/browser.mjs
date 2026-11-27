@@ -212,6 +212,20 @@ try {
 	is("the surface scrolls itself", shape.overflow, "auto");
 	yes("the document is taller than the pane", shape.taller, "nothing to scroll");
 
+	// The editor takes a readable width and stands centred, rather than
+	// running a line the width of a wide window.
+	const layout = await page.evaluate(() => {
+		const box = document.querySelector(".editor").getBoundingClientRect();
+		return {
+			width: Math.round(box.width),
+			left: Math.round(box.left),
+			right: Math.round(window.innerWidth - box.right),
+			most: 84 * parseFloat(getComputedStyle(document.documentElement).fontSize),
+		};
+	});
+	yes("the editor is capped at a reading width", layout.width <= layout.most, `${layout.width}px of ${layout.most}px`);
+	yes("and the two panes stand centred", Math.abs(layout.left - layout.right) <= 1, JSON.stringify(layout));
+
 	// The preview pane: the server's render, with pendulum's own conventions
 	// in it. The front matter block reads as a table there and nowhere else.
 	await page.waitForSelector(".preview table");
