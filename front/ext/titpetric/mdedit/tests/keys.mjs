@@ -76,6 +76,12 @@ ok(
 );
 ok("fence: the focus is still the document", (await where()) === "surface");
 
+// A line that reads as a list item is still code inside a fence.
+await set("```\n- item\n```\n", 6);
+await page.keyboard.press("Tab");
+now = await state();
+ok("fence: a list-shaped line takes a tab, not a nest", now.value === "```\n- \titem\n```\n", JSON.stringify(now.value));
+
 // ── 4. a selection over lines: Tab indents the block, Shift+Tab takes it back
 
 await page.evaluate(() => {
@@ -92,11 +98,37 @@ now = await state();
 ok("block: Shift+Tab takes the level back off", now.value === "one\ntwo\nthree\n", JSON.stringify(now.value));
 ok("block: and the focus never left", (await where()) === "surface");
 
-// A list is the construct this matters for: Tab makes a nested item.
+// A list is the construct this matters for: Tab nests the line where it
+// stands, in the two spaces a table of contents writes a level with.
 await set("- one\n- two\n", 8);
 await page.keyboard.press("Tab");
 now = await state();
-ok("list: Tab on an item nests it", now.value === "- one\n-\t two\n" || now.value === "- one\n- \ttwo\n", JSON.stringify(now.value));
+ok("list: Tab on an item nests it in two spaces", now.value === "- one\n  - two\n", JSON.stringify(now.value));
+ok("list: and the caret stays inside the item", now.caret === 10, JSON.stringify(now));
+
+await page.keyboard.press("Tab");
+now = await state();
+ok("list: a second Tab nests another level", now.value === "- one\n    - two\n", JSON.stringify(now.value));
+
+await page.keyboard.press("Shift+Tab");
+now = await state();
+ok("list: Shift-Tab takes one level back off", now.value === "- one\n  - two\n", JSON.stringify(now.value));
+await page.keyboard.press("Shift+Tab");
+now = await state();
+ok("list: and one more returns it to the top", now.value === "- one\n- two\n", JSON.stringify(now.value));
+
+// A selection of items nests together, which is how a TOC is written.
+await page.evaluate(() => {
+	window.editor.value = "- one\n- two\n- three\n";
+	window.editor.focus();
+	window.editor.source.select(0, 20);
+});
+await page.keyboard.press("Tab");
+now = await state();
+ok("list: Tab over a run of items nests every one", now.value === "  - one\n  - two\n  - three\n", JSON.stringify(now.value));
+await page.keyboard.press("Shift+Tab");
+now = await state();
+ok("list: and Shift+Tab brings the run back out", now.value === "- one\n- two\n- three\n", JSON.stringify(now.value));
 
 // ── 5. Shift+Tab on one line with nothing to outdent ──────────────────────
 
@@ -250,6 +282,11 @@ ok("list: a numbered item counts on", (await value()) === "1. first\n2. ", JSON.
 await set("- one\n\t- nested", 15);
 await page.keyboard.press("Enter");
 ok("list: a nested item opens at its own depth", (await value()) === "- one\n\t- nested\n\t- ", JSON.stringify(await value()));
+
+// The two spaces Tab writes keep their depth as well.
+await set("- one\n  - nested", 16);
+await page.keyboard.press("Enter");
+ok("list: a nested item in two spaces opens at its depth", (await value()) === "- one\n  - nested\n  - ", JSON.stringify(await value()));
 
 // Enter in the middle splits the item, both halves items.
 await set("- onetwo", 5);

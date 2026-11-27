@@ -578,6 +578,22 @@ function dismiss({ open, element, close, signal, keep }) {
     { signal }
   );
 }
+var SENTINEL = String.fromCharCode(8203);
+function cellText(node) {
+  let out = "";
+  for (const child of node.childNodes) {
+    if (child.nodeType === 3) {
+      out += child.data.split(SENTINEL).join("");
+    } else if (child.nodeName === "BR") {
+      if (!child.hasAttribute("data-placeholder") && child.nextSibling) {
+        out += "\n";
+      }
+    } else {
+      out += cellText(child);
+    }
+  }
+  return out;
+}
 async function resolve(option, ...args) {
   return typeof option === "function" ? await option(...args) : option;
 }
@@ -895,6 +911,7 @@ function renderInline(markdown) {
     return `${HOLD}${parts.length - 1}${HOLD}`;
   });
   text2 = text2.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (match, alt, src, title) => `<img src="${src}" alt="${alt}"${title ? ` title="${title}"` : ""}>`).replace(/\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (match, label, href, title) => `<a href="${href}"${title ? ` title="${title}"` : ""}>${label}</a>`).replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "<strong>$2</strong>").replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<del>$1</del>").replace(/(^|[\s(])([*_])(?=\S)([^*_\n]*?\S)\2(?=[\s.,;:!?)]|$)/g, "$1<em>$3</em>");
+  text2 = text2.replace(/\n/g, "<br>");
   return text2.replace(HELD, (match, index) => parts[Number(index)]);
 }
 var MEDIA = {
@@ -2267,7 +2284,7 @@ var Source = class {
   // wrapping leaves the words selected and the markers outside them. Both
   // are read, so a word decorated by one press is bare after the next
   // whichever way the selection fell.
-  wrap(marker, placeholder = "") {
+  wrap(marker, placeholder2 = "") {
     const { start, end, text: text2 } = this.selection;
     const width = marker.length;
     const value = this.value;
@@ -2280,7 +2297,7 @@ var Source = class {
       this.replace(start - width, end + width, text2, start - width, start - width + text2.length);
       return;
     }
-    const body = text2 || placeholder;
+    const body = text2 || placeholder2;
     this.insert(marker + body + marker, width, body.length);
   }
   // lines answers the range the selection touches, grown out to whole lines.
@@ -2328,6 +2345,167 @@ var Source = class {
     const carried = lines.every((line) => pattern.test(line));
     const next = lines.map((line) => carried ? line.replace(pattern, "") : marker + line).join("\n");
     this.replace(start, end, next, start, start + next.length);
+  }
+};
+
+// src/cell.js
+var SPACE = new RegExp(String.fromCharCode(160), "g");
+var sentinels = (text2) => text2.split(SENTINEL).length - 1;
+function size(node) {
+  if (node.nodeType === 3) {
+    return node.length - sentinels(node.data);
+  }
+  if (node.nodeName === "BR") {
+    return !node.hasAttribute("data-placeholder") && node.nextSibling ? 1 : 0;
+  }
+  let total = 0;
+  for (const child of node.childNodes) {
+    total += size(child);
+  }
+  return total;
+}
+function placeholder() {
+  const br = document.createElement("br");
+  br.setAttribute("data-placeholder", "");
+  return br;
+}
+function domAt(data, offset) {
+  let seen = 0;
+  for (let at3 = 0; at3 < data.length; at3 += 1) {
+    if (data[at3] === SENTINEL) {
+      continue;
+    }
+    if (seen === offset) {
+      return at3;
+    }
+    seen += 1;
+  }
+  return data.length;
+}
+function within(root, container, offset) {
+  let total = 0;
+  if (container.nodeType === 3) {
+    total = offset - sentinels(container.data.slice(0, offset));
+  } else {
+    for (let at3 = 0; at3 < offset && at3 < container.childNodes.length; at3 += 1) {
+      total += size(container.childNodes[at3]);
+    }
+  }
+  for (let at3 = container; at3 && at3 !== root; at3 = at3.parentNode) {
+    for (let sibling = at3.previousSibling; sibling; sibling = sibling.previousSibling) {
+      total += size(sibling);
+    }
+  }
+  return total;
+}
+function locate(root, offset) {
+  let total = 0;
+  let last = null;
+  const walk = (node) => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) {
+        if (child.data === SENTINEL) {
+          if (offset === total) {
+            return { node: child, offset: 0 };
+          }
+          continue;
+        }
+        const length = child.length - sentinels(child.data);
+        if (offset < total + length) {
+          return { node: child, offset: domAt(child.data, offset - total) };
+        }
+        total += length;
+        last = child;
+        continue;
+      }
+      if (child.nodeName === "BR" && !child.hasAttribute("data-placeholder") && child.nextSibling) {
+        if (offset < total + 1) {
+          return { node, offset: [...node.childNodes].indexOf(child) };
+        }
+        total += 1;
+        last = child;
+        continue;
+      }
+      const found2 = walk(child);
+      if (found2) {
+        return found2;
+      }
+    }
+    return null;
+  };
+  const found = walk(root);
+  if (found) {
+    return found;
+  }
+  if (last?.nodeType === 3) {
+    return { node: last, offset: last.length };
+  }
+  if (last) {
+    return { node: last.parentNode, offset: [...last.parentNode.childNodes].indexOf(last) + 1 };
+  }
+  return { node: root, offset: 0 };
+}
+var CellView = class extends Source {
+  constructor(surface, element, onChange = null) {
+    super(null);
+    this.surface = surface;
+    this.element = element;
+    this.onChange = onChange;
+  }
+  get value() {
+    return cellText(this.element).replace(SPACE, " ");
+  }
+  set value(text2) {
+    this.replace(0, this.value.length, text2);
+  }
+  get selection() {
+    const range = this.live();
+    if (!range) {
+      const end2 = this.value.length;
+      return { start: end2, end: end2, text: "" };
+    }
+    const start = within(this.element, range.startContainer, range.startOffset);
+    const end = this.element.contains(range.endContainer) ? within(this.element, range.endContainer, range.endOffset) : start;
+    return { start, end, text: this.value.slice(start, end) };
+  }
+  select(from, to = from) {
+    const start = this.surface.visible(locate(this.element, from), this.element);
+    const end = to === from ? start : this.surface.visible(locate(this.element, to), this.element);
+    const range = document.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    const selection = document.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    this.surface.mark = range.cloneRange();
+  }
+  focus(options) {
+    this.element.focus(options);
+  }
+  live() {
+    const selection = document.getSelection();
+    if (selection && selection.rangeCount > 0) {
+      const range = selection.getRangeAt(0);
+      if (this.element.contains(range.commonAncestorContainer)) {
+        return range;
+      }
+    }
+    return null;
+  }
+  render(text2) {
+    this.element.replaceChildren(...this.surface.view(text2));
+  }
+  // replace writes a cell's markdown and names the string it now holds.
+  replace(start, end, text2, selectFrom, selectTo) {
+    const value = this.value;
+    const insert = String(text2).replace(/\r\n?/g, "\n");
+    const next = value.slice(0, start) + insert + value.slice(end);
+    this.render(next);
+    this.onChange?.(next);
+    if (selectFrom !== false) {
+      const to = Math.min(selectFrom ?? start + insert.length, next.length);
+      this.select(to, Math.min(selectTo ?? to, next.length));
+    }
   }
 };
 
@@ -2431,9 +2609,44 @@ var ALIGNMENTS2 = ["left", "center", "right"];
 var RULE = /^\s*\|[\s:|-]*-[\s:|-]*\|?\s*$/;
 var PIPE = /(?<!\\)\|/;
 var LAST = /(?<!\\)\|\s*$/;
+var BREAK_AT = /^<br[ \t]*\/?>/i;
+function codeSpanEnd(text2, at3) {
+  let ticks = 1;
+  while (text2[at3 + ticks] === "`") {
+    ticks += 1;
+  }
+  const close = text2.indexOf("`".repeat(ticks), at3 + ticks);
+  return close < 0 ? null : close + ticks;
+}
+function encodeBreaks(text2) {
+  return String(text2).replace(/\r\n?/g, "\n").replace(/\n/g, "<br>");
+}
+function decodeBreaks(text2) {
+  let out = "";
+  let at3 = 0;
+  while (at3 < text2.length) {
+    if (text2[at3] === "`") {
+      const end = codeSpanEnd(text2, at3);
+      if (end !== null) {
+        out += text2.slice(at3, end);
+        at3 = end;
+        continue;
+      }
+    }
+    const br = text2.slice(at3).match(BREAK_AT);
+    if (br) {
+      out += "\n";
+      at3 += br[0].length;
+      continue;
+    }
+    out += text2[at3];
+    at3 += 1;
+  }
+  return out;
+}
 function cells(row) {
   const trimmed = row.trim().replace(/^\|/, "").replace(LAST, "");
-  return trimmed.split(PIPE).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+  return trimmed.split(PIPE).map((cell) => decodeBreaks(cell.trim().replace(/\\\|/g, "|")));
 }
 function parse(markdown) {
   const lines = markdown.split("\n").filter((line) => line.trim() !== "");
@@ -2471,7 +2684,7 @@ function parse(markdown) {
 }
 function format({ rows, alignments }) {
   const written2 = (rows.length ? rows : [[]]).map(
-    (row) => alignments.map((_, column) => (row[column] ?? "").replace(/\|/g, "\\|"))
+    (row) => alignments.map((_, column) => encodeBreaks(row[column] ?? "").replace(/\|/g, "\\|"))
   );
   const widths = alignments.map(
     (_, column) => Math.max(3, ...written2.map((row) => row[column].length))
@@ -2554,13 +2767,44 @@ function grid(markdown) {
   }
   return found;
 }
-var drawn = (text2) => text2.replace(/\\\|/g, "|");
+var drawn = (text2) => decodeBreaks(text2).replace(/\\\|/g, "|");
+function breakAt(text2, offset) {
+  for (let at3 = 0; at3 < text2.length; ) {
+    if (text2[at3] === "`") {
+      const end = codeSpanEnd(text2, at3);
+      if (end !== null) {
+        at3 = end;
+        continue;
+      }
+    }
+    const br = text2.slice(at3).match(BREAK_AT);
+    if (br) {
+      const end = at3 + br[0].length;
+      if (offset > at3 && offset <= end) {
+        return { start: at3, end };
+      }
+      at3 = end;
+      continue;
+    }
+    at3 += 1;
+  }
+  return null;
+}
 function at(markdown, offset) {
   for (const cell of grid(markdown)) {
     if (offset < cell.start || offset > cell.start + cell.markdown.length) {
       continue;
     }
-    const before = drawn(markdown.slice(cell.start, offset)).length;
+    const inside = offset - cell.start;
+    const tag = breakAt(cell.markdown, inside);
+    if (tag) {
+      return {
+        row: cell.row,
+        column: cell.column,
+        at: Math.min(drawn(cell.markdown.slice(0, tag.start)).length + 1, drawn(cell.markdown).length)
+      };
+    }
+    const before = drawn(cell.markdown.slice(0, inside)).length;
     return { row: cell.row, column: cell.column, at: Math.min(before, drawn(cell.markdown).length) };
   }
   return null;
@@ -2571,24 +2815,27 @@ function offsetAt(markdown, row, column, at3) {
     return null;
   }
   let index = 0;
-  for (let counted = 0; counted < at3 && index < cell.markdown.length; counted += 1) {
+  let counted = 0;
+  while (counted < at3 && index < cell.markdown.length) {
+    if (cell.markdown[index] === "`") {
+      const end = codeSpanEnd(cell.markdown, index);
+      if (end !== null) {
+        const step = Math.min(end - index, at3 - counted);
+        index += step;
+        counted += step;
+        continue;
+      }
+    }
+    const br = cell.markdown.slice(index).match(BREAK_AT);
+    if (br) {
+      index += br[0].length;
+      counted += 1;
+      continue;
+    }
     index += cell.markdown.startsWith("\\|", index) ? 2 : 1;
+    counted += 1;
   }
   return cell.start + index;
-}
-function cellEditor(field) {
-  const source = new Source(field);
-  return {
-    source,
-    get selection() {
-      return source.selection;
-    },
-    focus: () => source.focus(),
-    wrap: (marker, placeholder) => source.wrap(marker, placeholder),
-    insert: (text2, cursor, length) => source.insert(text2, cursor, length),
-    insertBlock: (text2, cursor, length) => source.insertBlock(text2, cursor, length),
-    prefixLines: (marker) => source.prefixLines(marker)
-  };
 }
 var TableGrid = class {
   constructor(editor) {
@@ -2655,14 +2902,159 @@ var TableGrid = class {
     this.stage = this.editor.stage;
     this.stage.hidden = true;
     this.stage.parentNode.insertBefore(this.element, this.stage.nextSibling);
+    this.listen();
     this.paint();
-    this.element.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        this.close();
-      }
-    });
     this.editor.emit("table", { open: true });
+  }
+  // listen binds the grid once, so a repaint replaces the cells and not
+  // the handlers over them.
+  listen() {
+    this.element.addEventListener("keydown", (event) => this.key(event));
+    this.element.addEventListener("beforeinput", (event) => this.before(event));
+    this.element.addEventListener("input", (event) => this.cellInput(event));
+    this.element.addEventListener("paste", (event) => this.paste(event));
+    this.element.addEventListener("focusin", (event) => this.focusIn(event));
+  }
+  key(event) {
+    if (event.isComposing) {
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      this.close();
+      return;
+    }
+    const cell = this.cellAt(event.target);
+    if (!cell) {
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      this.step(cell, event.shiftKey ? -1 : 1);
+      return;
+    }
+    if (this.crossCell()) {
+      if (event.key === "Backspace" || event.key === "Delete" || event.key === "Enter") {
+        event.preventDefault();
+      }
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      this.break(cell);
+      return;
+    }
+    const view = this.cellView(cell);
+    const { start, end } = view.selection;
+    if (event.key === "Backspace" && start === 0 && end === 0) {
+      event.preventDefault();
+    }
+    if (event.key === "Delete" && end === view.value.length && start === end) {
+      event.preventDefault();
+    }
+  }
+  // before stops the browser splitting a cell into blocks: one Enter is one
+  // newline, and the cell's lines are the editor's view of them.
+  before(event) {
+    const input = event.inputType;
+    if (!input.startsWith("insert") && !input.startsWith("delete")) {
+      return;
+    }
+    if (this.crossCell()) {
+      event.preventDefault();
+      return;
+    }
+    if (input === "insertParagraph" || input === "insertLineBreak") {
+      const cell = this.cellAt(event.target);
+      if (cell) {
+        event.preventDefault();
+        this.break(cell);
+      }
+    }
+  }
+  break(cell) {
+    const view = this.cellView(cell);
+    const { start, end } = view.selection;
+    view.replace(start, end, "\n", start + 1);
+  }
+  // cellInput redraws the cell the browser typed into, so a marker reads as
+  // the style it opens while it is typed, and writes the markdown back.
+  cellInput(event) {
+    if (event.isComposing) {
+      return;
+    }
+    const cell = this.cellAt(event.target);
+    if (!cell) {
+      return;
+    }
+    const view = this.cellView(cell);
+    const { start } = view.selection;
+    const text2 = view.value;
+    view.render(text2);
+    view.select(Math.min(start, text2.length));
+    this.cellChanged(cell, text2);
+  }
+  paste(event) {
+    const cell = this.cellAt(event.target);
+    if (!cell) {
+      return;
+    }
+    event.preventDefault();
+    const text2 = (event.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
+    if (text2 === "") {
+      return;
+    }
+    const view = this.cellView(cell);
+    const { start, end } = view.selection;
+    view.replace(start, end, text2, start + text2.length);
+  }
+  focusIn(event) {
+    const cell = this.cellAt(event.target);
+    if (!cell) {
+      return;
+    }
+    this.focused = cell;
+    for (const node of this.element.querySelectorAll("[data-focused]")) {
+      node.removeAttribute("data-focused");
+    }
+    cell.setAttribute("data-focused", "");
+  }
+  cellAt(node) {
+    const element = node?.nodeType === 3 ? node.parentElement : node;
+    const cell = element?.closest?.("th, td");
+    return cell && this.body?.contains(cell) ? cell : null;
+  }
+  crossCell() {
+    const selection = document.getSelection();
+    if (!selection || selection.rangeCount === 0) {
+      return false;
+    }
+    const range = selection.getRangeAt(0);
+    const start = this.cellAt(range.startContainer);
+    const end = this.cellAt(range.endContainer);
+    return Boolean(start && end && start !== end);
+  }
+  step(cell, by) {
+    const cells2 = [...this.body.querySelectorAll("th, td")];
+    const next = cells2[cells2.indexOf(cell) + by];
+    if (next) {
+      this.focusCell(next);
+    }
+  }
+  cellView(cell) {
+    return new CellView(this.editor.source, cell, (text2) => this.cellChanged(cell, text2));
+  }
+  cellChanged(cell, text2) {
+    this.table.rows[Number(cell.dataset.row)][Number(cell.dataset.column)] = text2;
+    this.write();
+  }
+  // focusCell puts the caret in one cell, at its end unless `at` names a
+  // place.
+  focusCell(cell, at3 = null) {
+    this.focused = cell;
+    cell.focus();
+    const view = this.cellView(cell);
+    view.select(at3 ?? view.value.length);
   }
   buildBar() {
     const name = (part2) => `${this.prefix}__${part2}`;
@@ -2674,11 +3066,14 @@ var TableGrid = class {
       const tool2 = this.tools[key];
       bar.appendChild(
         this.button(key, tool2.label, tool2.title, tool2.icon, () => {
-          if (this.focused) {
-            tool2.run(cellEditor(this.focused));
-            this.write();
-            this.focused.focus();
+          if (!this.focused) {
+            return;
           }
+          const view = this.cellView(this.focused);
+          tool2.run(view);
+          const { start, end } = view.selection;
+          this.focused.focus();
+          view.select(start, end);
         })
       );
     }
@@ -2715,7 +3110,8 @@ var TableGrid = class {
     return line;
   }
   // paint draws the grid from the parsed table. The first row is the
-  // header, as markdown reads it.
+  // header, as markdown reads it. Every cell is editable and drawn by the
+  // editor's own view, so a heading or a list in it reads as one.
   paint() {
     const held = this.focused ? { row: Number(this.focused.dataset.row), column: Number(this.focused.dataset.column) } : null;
     const table2 = document.createElement("table");
@@ -2723,77 +3119,31 @@ var TableGrid = class {
     this.table.rows.forEach((row, rowIndex) => {
       const line = document.createElement("tr");
       row.forEach((value, column) => {
-        const cell = document.createElement(rowIndex === 0 ? "th" : "td");
-        cell.dataset.align = this.table.alignments[column];
-        const view = document.createElement("div");
-        view.className = `${this.prefix}__cell-view`;
-        view.innerHTML = renderInline(value);
-        const field2 = document.createElement("textarea");
-        field2.className = `${this.prefix}__cell-edit`;
-        field2.rows = 1;
-        field2.value = value;
-        field2.spellcheck = rowIndex !== 0;
-        field2.dataset.row = String(rowIndex);
-        field2.dataset.column = String(column);
-        field2.setAttribute("aria-label", `${this.editor.texts.cell} ${rowIndex + 1}, ${column + 1}`);
-        const show = (editing) => {
-          view.hidden = editing;
-          field2.hidden = !editing;
-          if (editing) {
-            this.grow(field2);
-          }
-        };
-        view.addEventListener("mousedown", (event) => {
-          event.preventDefault();
-          show(true);
-          field2.focus();
-          field2.setSelectionRange(field2.value.length, field2.value.length);
-        });
-        field2.addEventListener("focus", () => {
-          this.focused = field2;
-          for (const node of this.element.querySelectorAll("[data-focused]")) {
-            node.removeAttribute("data-focused");
-          }
-          cell.setAttribute("data-focused", "");
-        });
-        field2.addEventListener("blur", () => {
-          view.innerHTML = renderInline(field2.value);
-          show(false);
-          cell.removeAttribute("data-focused");
-        });
-        field2.addEventListener("input", () => {
-          this.table.rows[rowIndex][column] = field2.value;
-          this.grow(field2);
-          this.write();
-        });
-        show(false);
-        cell.append(view, field2);
-        line.appendChild(cell);
+        const cell2 = document.createElement(rowIndex === 0 ? "th" : "td");
+        cell2.dataset.row = String(rowIndex);
+        cell2.dataset.column = String(column);
+        cell2.dataset.align = this.table.alignments[column];
+        cell2.setAttribute("contenteditable", "true");
+        cell2.spellcheck = rowIndex !== 0;
+        cell2.setAttribute("aria-label", `${this.editor.texts.cell} ${rowIndex + 1}, ${column + 1}`);
+        cell2.replaceChildren(...this.editor.source.view(value));
+        line.appendChild(cell2);
       });
       table2.appendChild(line);
     });
     this.body.replaceChildren(table2);
-    const field = (held && this.fieldAt(held.row, held.column)) ?? this.body.querySelector("textarea");
-    if (field) {
-      field.hidden = false;
-      field.previousElementSibling.hidden = true;
-      this.grow(field);
-      field.focus();
+    const cell = (held && this.cellIn(held.row, held.column)) ?? this.body.querySelector("th, td");
+    if (cell) {
+      this.focusCell(cell);
     }
   }
-  // fieldAt answers the cell field at a row and a column, clamped to the
-  // grid as it now stands: a removed row or column leaves the writer on
-  // the nearest cell.
-  fieldAt(row, column) {
+  // cellIn answers the cell at a row and a column, clamped to the grid as
+  // it now stands: a removed row or column leaves the writer on the
+  // nearest cell.
+  cellIn(row, column) {
     const at3 = Math.min(Math.max(row, 0), this.table.rows.length - 1);
     const by = Math.min(Math.max(column, 0), this.table.alignments.length - 1);
-    return this.body.querySelector(`textarea[data-row="${at3}"][data-column="${by}"]`);
-  }
-  // grow keeps a cell as tall as the text in it: a cell holds markdown,
-  // and markdown runs on.
-  grow(field) {
-    field.style.height = "auto";
-    field.style.height = `${field.scrollHeight}px`;
+    return this.body.querySelector(`[data-row="${at3}"][data-column="${by}"]`);
   }
   // write puts the table back in the document and remembers the range it
   // now occupies.
@@ -3088,7 +3438,7 @@ var TableMenu = class {
 };
 
 // src/preview.js
-function size(bytes) {
+function size2(bytes) {
   const value = Number(bytes) || 0;
   if (value < 1024) {
     return `${Math.round(value)} B`;
@@ -3147,7 +3497,7 @@ function preview(record, editor) {
   const name = part(`${prefix}__upload-name`);
   name.dataset.name = record.name || "";
   const weight = part(`${prefix}__upload-size`);
-  weight.dataset.size = size(record.file?.size ?? 0);
+  weight.dataset.size = size2(record.file?.size ?? 0);
   const bar = part(`${prefix}__upload-bar`);
   bar.setAttribute("role", "progressbar");
   bar.setAttribute("aria-valuemin", "0");
@@ -3177,7 +3527,7 @@ function preview(record, editor) {
 function render(node, record, editor) {
   const prefix = editor.prefix;
   const texts = editor.texts;
-  const bits = size(record.file?.size ?? 0);
+  const bits = size2(record.file?.size ?? 0);
   node.dataset.state = record.state;
   node.dataset.inline = String(Boolean(record.inline));
   const name = node.querySelector(`.${prefix}__upload-name`);
@@ -3333,7 +3683,7 @@ var UploadPanel = class {
     title.textContent = record.name;
     const weight = document.createElement("span");
     weight.className = name("queue-size");
-    weight.textContent = size(record.file?.size ?? 0);
+    weight.textContent = size2(record.file?.size ?? 0);
     text2.append(title, weight);
     const bar = document.createElement("span");
     bar.className = name("queue-bar");
@@ -3364,7 +3714,7 @@ var UploadPanel = class {
     row.record = record;
     row.element.dataset.state = record.state;
     row.title.textContent = record.name;
-    row.weight.textContent = size(record.file?.size ?? 0);
+    row.weight.textContent = size2(record.file?.size ?? 0);
     if (record.state === "done") {
       row.element.dataset.known = "true";
       row.bar.setAttribute("aria-valuenow", "100");
@@ -4174,7 +4524,7 @@ function table(surface, markdown) {
       cell.dataset.row = String(index);
       cell.dataset.column = String(column);
       cell.setAttribute("aria-label", `${surface.editor.texts.cell} ${index + 1}, ${column + 1}`);
-      cell.replaceChildren(...surface.cell(value));
+      cell.replaceChildren(...surface.view(value));
       line.appendChild(cell);
     });
     grid2.appendChild(line);
@@ -4289,7 +4639,7 @@ function written(widget) {
 function tableWritten(widget) {
   const { alignments } = parse(widget.dataset.block);
   const rows = [...widget.querySelectorAll("tr")].map(
-    (line) => [...line.children].map((cell) => cell.textContent.replace(/\s+/g, " ").trim())
+    (line) => [...line.children].map((cell) => cellText(cell).replace(NBSP, " ").replace(/^[^\S\n]+|[^\S\n]+$/g, ""))
   );
   return format({ rows, alignments });
 }
@@ -4345,8 +4695,9 @@ var ELEMENT = 1;
 var TEXT = 3;
 var COALESCE = 700;
 var BLOCKS = /* @__PURE__ */ new Set(["DIV", "P", "LI", "PRE", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6", "TR"]);
-var size2 = (node) => node.nodeType === TEXT ? node.length : node.textContent.length;
-var SPACE = /\u00a0/g;
+var SPACE2 = /\u00a0/g;
+var INDENT = /^(\t| {1,2})/;
+var NEST = "  ";
 var leaves = (tokens) => (tokens ?? []).flatMap((token) => token.children ? leaves(token.children) : [token]);
 var RETURNS = /\r\n?/g;
 var ALONE = /^\s*\[([^\]\n]*)\]\(([^)\n]*?)(?:\s+"[^"]*")?\)\s*$/;
@@ -4410,35 +4761,7 @@ var embedKind = (parts) => {
   }
   return parts.some((part2) => part2.file !== void 0) ? "File" : "";
 };
-var read = (segment) => segment.dataset.block ?? segment.textContent.replace(SPACE, " ");
-function within(root, container, offset) {
-  let total = 0;
-  if (container.nodeType === TEXT) {
-    total = offset;
-  } else {
-    for (let at3 = 0; at3 < offset && at3 < container.childNodes.length; at3 += 1) {
-      total += size2(container.childNodes[at3]);
-    }
-  }
-  for (let at3 = container; at3 && at3 !== root; at3 = at3.parentNode) {
-    for (let sibling = at3.previousSibling; sibling; sibling = sibling.previousSibling) {
-      total += size2(sibling);
-    }
-  }
-  return total;
-}
-function locate(root, offset) {
-  let total = 0;
-  let last = null;
-  for (const node of textNodes(root)) {
-    if (offset <= total + node.length) {
-      return { node, offset: offset - total };
-    }
-    total += node.length;
-    last = node;
-  }
-  return last ? { node: last, offset: last.length } : { node: root, offset: 0 };
-}
+var read = (segment) => segment.dataset.block ?? segment.textContent.replace(SPACE2, " ");
 var cellOf = (node) => (node.nodeType === TEXT ? node.parentElement : node)?.closest('[contenteditable="true"][data-row][data-column]') ?? null;
 function textNodes(root) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -4494,7 +4817,7 @@ var Cell = class extends Source {
     this.cell = cell;
   }
   get value() {
-    return this.cell.textContent.replace(SPACE, " ");
+    return cellText(this.cell).replace(SPACE2, " ");
   }
   set value(text2) {
     this.replace(0, this.value.length, text2);
@@ -4523,9 +4846,7 @@ var Cell = class extends Source {
   focus(options) {
     this.cell.focus(options);
   }
-  // replace writes the cell again and the block with it. A cell is one line
-  // of one row. A newline in the arriving text becomes a space. Pasting
-  // many lines fills the cell and leaves the row whole.
+  // replace writes the cell and the block with it; a newline is a <br> break.
   replace(start, end, text2, selectFrom, selectTo) {
     this.surface.commit();
     this.surface.history.commit({
@@ -4533,9 +4854,9 @@ var Cell = class extends Source {
       caret: this.surface.startOf(this.widget)
     });
     const value = this.value;
-    const insert = text2.replace(/\s*\n\s*/g, " ");
+    const insert = this.widget.dataset.kind === "frontmatter" ? String(text2).replace(/\s*\n\s*/g, " ") : String(text2).replace(/\r\n?/g, "\n");
     const next = value.slice(0, start) + insert + value.slice(end);
-    const nodes = this.widget.dataset.kind === "frontmatter" ? this.surface.plain(next) : this.surface.cell(next);
+    const nodes = this.widget.dataset.kind === "frontmatter" ? this.surface.plain(next) : this.surface.view(next);
     this.cell.replaceChildren(...nodes);
     this.widget.dataset.block = written(this.widget);
     if (selectFrom !== false) {
@@ -4753,7 +5074,7 @@ var Surface = class extends Source {
       delete element.dataset.in;
       element.replaceChildren(...this.nodes([{ code: line, language: this.editor.language }]));
       if (element.textContent === "") {
-        element.replaceChildren(document.createElement("br"));
+        element.replaceChildren(placeholder());
       }
       return null;
     }
@@ -4819,7 +5140,7 @@ var Surface = class extends Source {
     }
     element.toggleAttribute("data-source", this.sources.has(line));
     if (element.textContent === "") {
-      element.replaceChildren(document.createElement("br"));
+      element.replaceChildren(placeholder());
     }
     return token.context;
   }
@@ -4827,7 +5148,12 @@ var Surface = class extends Source {
     const out = [];
     for (const token of tokens ?? []) {
       if (token.text !== void 0) {
-        out.push(document.createTextNode(token.text));
+        token.text.split("\n").forEach((part2, index) => {
+          if (index > 0) {
+            out.push(document.createElement("br"));
+          }
+          out.push(document.createTextNode(part2 === "" ? SENTINEL : part2));
+        });
         continue;
       }
       if (token.mark !== void 0) {
@@ -5111,15 +5437,77 @@ var Surface = class extends Source {
     const want = prefixOf(Math.min(Math.max(level, 0), LEVELS));
     this.replace(start, start + had, want, start + want.length);
   }
-  // cell answers the nodes for one table cell: a cell holds markdown, and
-  // it reads here the way a line does.
-  cell(text2) {
-    const nodes = this.nodes(inlineTokens(text2));
-    return nodes.length ? nodes : [document.createElement("br")];
+  // nestList moves every selected list line one level in, in two spaces
+  // the way a table of contents writes it, or one level back out. It
+  // answers whether the selection is list lines outside a fence.
+  nestList(outdent) {
+    const { start, end, text: text2 } = this.lines();
+    const tail = text2.endsWith("\n") ? "\n" : "";
+    const lines = text2.split("\n");
+    if (tail) {
+      lines.pop();
+    }
+    if (!lines.length || !lines.every((line) => ITEM.test(line))) {
+      return false;
+    }
+    const range = this.live();
+    const segment = range && this.segmentOf(range.startContainer);
+    if (segment && "in" in segment.dataset) {
+      return false;
+    }
+    const marks = lines.map(
+      (line) => outdent ? line.match(INDENT)?.[0] ?? "" : line.match(/^[\t ]*/)[0].includes("	") ? "	" : NEST
+    );
+    const widths = marks.map((mark) => mark.length);
+    const next = lines.map((line, index2) => outdent ? line.slice(widths[index2]) : marks[index2] + line).join("\n").concat(tail);
+    if (next === text2) {
+      return true;
+    }
+    const { start: at3, end: to } = this.selection;
+    if (at3 !== to) {
+      this.replace(start, end, next, start, start + next.length);
+      return true;
+    }
+    const before = text2.slice(0, at3 - start);
+    const index = before.split("\n").length - 1;
+    const column = before.length - (before.lastIndexOf("\n") + 1);
+    let caret = start;
+    for (let line = 0; line < index; line += 1) {
+      caret += lines[line].length + (outdent ? -widths[line] : widths[line]) + 1;
+    }
+    caret += Math.max(0, column + (outdent ? -widths[index] : widths[index]));
+    this.replace(start, end, next, caret);
+    return true;
+  }
+  // view answers the nodes for one markdown string: every line reads the
+  // way a line of the document does, a heading or a list included. A table
+  // cell is drawn by this, wherever it is edited.
+  view(text2) {
+    const out = [];
+    let context = null;
+    String(text2).split("\n").forEach((line, index) => {
+      if (index > 0) {
+        out.push(document.createElement("br"));
+      }
+      const token = tokenise(line, context);
+      context = token.context;
+      const part2 = document.createElement("span");
+      part2.className = `${this.prefix}__cell-line ${this.prefix}-${token.name}`;
+      const indent = line.match(/^[\t ]*/)[0];
+      const depth = indent.includes("	") ? indent.split("	").length - 1 : Math.floor(indent.length / 2);
+      part2.style.setProperty("--depth", String(depth));
+      part2.replaceChildren(...this.nodes(token.children));
+      if (part2.textContent === "" && !part2.querySelector("img, video, audio")) {
+        part2.appendChild(document.createTextNode(SENTINEL));
+      }
+      part2.toggleAttribute("data-blank", line.trim() === "");
+      out.push(part2);
+    });
+    return out;
   }
   // plain answers the nodes for one front matter cell.
   plain(text2) {
-    return text2 === "" ? [document.createElement("br")] : [document.createTextNode(text2)];
+    return text2 === "" ? [placeholder()] : [document.createTextNode(text2)];
   }
   contextOf(segment) {
     return segment && "in" in segment.dataset ? segment.dataset.in : null;
@@ -5310,6 +5698,18 @@ var Surface = class extends Source {
     if (this.frontmatterSource(event.target)) {
       return;
     }
+    if (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak") {
+      const found = this.widgetAt();
+      if (found) {
+        event.preventDefault();
+        if (found.cell && found.widget.dataset.kind !== "frontmatter") {
+          const source = new Cell(this, found.widget, found.cell);
+          const { start, end } = source.selection;
+          source.replace(start, end, "\n", start + 1);
+        }
+        return;
+      }
+    }
     if (!this.pending) {
       this.pending = { value: this.value, caret: this.selection.start };
     }
@@ -5381,8 +5781,8 @@ var Surface = class extends Source {
     const cell = cellOf(range.startContainer);
     if (cell) {
       const at3 = within(cell, range.startContainer, range.startOffset);
-      const text2 = cell.textContent.replace(SPACE, " ");
-      const nodes = widget.dataset.kind === "frontmatter" ? this.plain(text2) : this.cell(text2);
+      const text2 = cellText(cell).replace(SPACE2, " ");
+      const nodes = widget.dataset.kind === "frontmatter" ? this.plain(text2) : this.view(text2);
       cell.replaceChildren(...nodes);
       this.place(cell, at3);
     }
@@ -5453,7 +5853,7 @@ var Surface = class extends Source {
     if (current !== "") {
       lines.push(current);
     }
-    return lines.join("\n").replace(SPACE, " ");
+    return lines.join("\n").replace(SPACE2, " ");
   }
   // ── The keys that would restructure the surface ───────────────────────
   keydown(event) {
@@ -5701,6 +6101,12 @@ ${marker}`, at3 + 1 + marker.length);
     }
     if (event.key === "Enter") {
       event.preventDefault();
+      if (widget.dataset.kind !== "frontmatter") {
+        const source = new Cell(this, widget, cell);
+        const { start, end } = source.selection;
+        source.replace(start, end, "\n", start + 1);
+      }
+      return;
     }
     if (event.key === "Backspace" && this.backCell(widget, cell)) {
       event.preventDefault();
@@ -5728,7 +6134,7 @@ ${marker}`, at3 + 1 + marker.length);
     }
     const line = cell.closest("tr");
     const first = cell === line.firstElementChild;
-    const bare = [...line.children].every((other) => other.textContent.trim() === "");
+    const bare = [...line.children].every((other) => cellText(other).replace(SPACE2, " ").trim() === "");
     const row = Number(cell.dataset.row ?? 0);
     if (first && bare && row > 0) {
       const table2 = parse(widget.dataset.block);
@@ -6116,15 +6522,15 @@ var Uploads = class {
     }
     this.counter += 1;
     const image = (file.type || "").startsWith("image/");
-    const placeholder = this.options.placeholder ? this.options.placeholder(file, this.counter) : `${image ? "!" : ""}[${texts.uploading} ${this.counter}...]()`;
+    const placeholder2 = this.options.placeholder ? this.options.placeholder(file, this.counter) : `${image ? "!" : ""}[${texts.uploading} ${this.counter}...]()`;
     const { start } = this.editor.selection;
     const value = this.editor.value;
     const head = value.lastIndexOf("\n", start - 1) + 1;
-    const line = value.slice(head, start) + placeholder;
-    const inline = line.trim() !== placeholder.trim();
-    const watched = !inCell && !placeholder.includes("\n");
-    const record = watched ? this.arm(file, line, inline, refusal ? "failed" : "start", refusal ?? "", placeholder) : null;
-    this.editor.insert(`${placeholder}
+    const line = value.slice(head, start) + placeholder2;
+    const inline = line.trim() !== placeholder2.trim();
+    const watched = !inCell && !placeholder2.includes("\n");
+    const record = watched ? this.arm(file, line, inline, refusal ? "failed" : "start", refusal ?? "", placeholder2) : null;
+    this.editor.insert(`${placeholder2}
 `);
     if (refusal) {
       this.editor.emit("error", { phase: "upload", file, id: record?.id, error: new Error(refusal) });
@@ -6141,7 +6547,7 @@ var Uploads = class {
         record.state = "done";
         record.loaded = record.total;
       }
-      this.resolve(record, snippet, placeholder);
+      this.resolve(record, snippet, placeholder2);
       this.editor.emit("upload", { file, id: record?.id, state: "done", url });
       return url;
     } catch (err) {
@@ -6152,9 +6558,9 @@ var Uploads = class {
       if (record) {
         this.failed(record, reason);
       } else {
-        this.swap(`${placeholder}
+        this.swap(`${placeholder2}
 `, "");
-        this.swap(placeholder, "");
+        this.swap(placeholder2, "");
       }
       this.editor.emit("error", { phase: "upload", file, id: record?.id, error: err });
       return null;
@@ -6164,14 +6570,14 @@ var Uploads = class {
   // arm puts one file under watch, on the line it is about to be written
   // on. The surface paints the line during the insert, so the record has to
   // be here first.
-  arm(file, line, inline, state, error, placeholder = line) {
+  arm(file, line, inline, state, error, placeholder2 = line) {
     this.sequence += 1;
     const record = {
       id: this.sequence,
       file,
       name: file.name || "",
       line,
-      placeholder,
+      placeholder: placeholder2,
       inline,
       state,
       error,
@@ -6394,17 +6800,17 @@ var Uploads = class {
     if (text2 !== record.line) {
       return null;
     }
-    const placeholder = record.placeholder ?? record.line;
-    const at3 = text2.indexOf(placeholder);
+    const placeholder2 = record.placeholder ?? record.line;
+    const at3 = text2.indexOf(placeholder2);
     if (at3 < 0) {
       return { lineStart, at: lineStart, placeholder: record.line, before: "", after: "" };
     }
     return {
       lineStart,
       at: lineStart + at3,
-      placeholder,
+      placeholder: placeholder2,
       before: text2.slice(0, at3),
-      after: text2.slice(at3 + placeholder.length)
+      after: text2.slice(at3 + placeholder2.length)
     };
   }
   // write replaces a line and keeps the caret where the writer has moved
@@ -6529,13 +6935,13 @@ var Uploads = class {
   // that references the stored file. The offset is read while the record
   // still answers for its element, and the record goes before the write,
   // so the resolved line paints as plain markdown.
-  resolve(record, replacement, placeholder = null) {
+  resolve(record, replacement, placeholder2 = null) {
     const found = record ? this.anchor(record) : null;
     if (record) {
       this.unbind(record);
     }
     if (!found) {
-      const needle = placeholder ?? record?.line;
+      const needle = placeholder2 ?? record?.line;
       return needle ? this.swap(needle, replacement) : false;
     }
     this.write(found.at, found.placeholder.length, replacement);
@@ -6808,6 +7214,9 @@ var MarkdownEditor = class _MarkdownEditor {
     if (this.source.stepCell(!event.shiftKey)) {
       return;
     }
+    if (!this.code && this.source.nestList?.(event.shiftKey)) {
+      return;
+    }
     const { text: text2 } = this.selection;
     if (event.shiftKey) {
       this.source.outdent();
@@ -6882,8 +7291,8 @@ var MarkdownEditor = class _MarkdownEditor {
   insertBlock(text2, cursor, length) {
     this.source.active.insertBlock(text2, cursor, length);
   }
-  wrap(marker, placeholder) {
-    this.source.active.wrap(marker, placeholder);
+  wrap(marker, placeholder2) {
+    this.source.active.wrap(marker, placeholder2);
   }
   prefixLines(marker) {
     this.source.active.prefixLines(marker);
@@ -6908,10 +7317,11 @@ var MarkdownEditor = class _MarkdownEditor {
     }
   }
   // owns answers whether one of this editor's own fields holds the focus: a
-  // panel's draft, an address in the links table, a cell. The caret a
-  // writer is typing at is in there and not in the document.
+  // panel's draft, an address in the links table, a cell, the grid over a
+  // table. The caret a writer is typing at is in there and not in the
+  // document.
   owns(node) {
-    return Boolean(node) && this.root.contains(node) && ["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName);
+    return Boolean(node) && this.root.contains(node) && (node.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName));
   }
   // toggleMarks shows or hides the marker characters. Shown, the document
   // reads as markdown with every construct already in its own face; hidden,
@@ -6983,8 +7393,10 @@ export {
   UploadPanel,
   Uploads,
   alignImage,
+  decodeBreaks,
   defaultTools,
   detectLanguage,
+  encodeBreaks,
   escapeHTML,
   highlight,
   highlightCode,
@@ -6992,7 +7404,7 @@ export {
   imageAlign,
   imageMarkdown,
   renderInline,
-  size,
+  size2 as size,
   tokenLines,
   tokenise,
   version

@@ -118,7 +118,7 @@ With the markers hidden a heading names its level at the end of the line, as a l
 
 Enter at the end of a list item opens the next one with its marker already there, at the same depth, and a numbered list counts on. Enter on an item with nothing in it takes the marker off and leaves the blank line markdown wants between a list and the paragraph under it. Shift-Enter writes markdown's hard break.
 
-A quote keeps its `>` markers and reads in italics, so a passage of quoted text stands apart from the prose around it while the source stays readable. Tab and Shift-Tab indent a selection, so a list nests at whatever depth the writer sets.
+A quote keeps its `>` markers and reads in italics, so a passage of quoted text stands apart from the prose around it while the source stays readable. Tab on a list line nests it a level, in the two spaces a table of contents writes, and Shift-Tab takes a level back off; a run of selected items nests together. Anywhere else Tab writes a tab and a selection indents.
 
 ## Code blocks
 
@@ -154,9 +154,13 @@ A fenced block takes every key as a character of the code, Enter included, so a 
 
 A block of pipe rows draws as a table in the document, cells editable where they stand. `**bold**` in a cell reads bold, and what the writer types goes back into the pipes as they type it, padded so the source reads as a table too.
 
+A cell is one line of markdown. A line break in the cell is `<br>`, the way GFM spells one: `<br>`, `<br/>`, `<br />` and any case read back as a line, and a `<br>` inside a code span stays text. Each line of the cell draws as a line of the document - a heading, a list item, a quote, bold text - with its markers hidden when the pilcrow is. A publisher reads the cell the same way: it decodes `<br>` to newlines with `decodeBreaks` and renders those lines as markdown.
+
 ![A table drawn as a table, cells editable in place, with buttons for its markdown and the grid](docs/table.png)
 
 Two buttons ride on the widget: `<>` swaps it for its own markdown while the caret is in it, and the grid button opens the fuller editor, which adds and removes rows and columns and cycles a column between left, centre and right. The table button on the toolbar opens that grid from the caret, and writes a new table anywhere else.
+
+The grid edits each cell in the editor's own view: the cell draws its line the way the document does, with the caret in it, so a heading, a list or bold text reads as one while it is typed. Enter writes the `<br>` the reader will decode.
 
 ### Crossing it
 
@@ -167,6 +171,7 @@ Two buttons ride on the widget: `<>` swaps it for its own markdown while the car
 | Shift-Tab                  | the cell before, and the first cell keeps it                    |
 | Backspace in an empty cell | the cell before, caret at the end of it                         |
 | Backspace in an empty row  | the row goes, from its first cell, and the caret lands above it |
+| Enter, Shift-Enter         | a line break in the cell, written `<br>`                        |
 
 Tab keeps growing the table while the caret sits at its foot, so the writer fills a table in without reaching for anything, and Backspace takes an empty row back out. The way out of a table is a click or a tap outside the table: neither Tab takes the focus out of the document.
 

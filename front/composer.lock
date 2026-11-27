@@ -12,7 +12,7 @@
             "source": {
                 "type": "git",
                 "url": "https://git.cdn.si/titpetric/mdedit",
-                "reference": "6943b8d88d513e61affb750f382aebabb4042116"
+                "reference": "39d7e14b626ba4d88b308b3289022124811e6979"
             },
             "default-branch": true,
             "type": "mdedit-asset",
@@ -31,7 +31,7 @@
                 "issues": "https://git.cdn.si/titpetric/mdedit/issues",
                 "source": "https://git.cdn.si/titpetric/mdedit"
             },
-            "time": "2026-11-17T12:44:53+00:00"
+            "time": "2026-11-27T18:36:38+00:00"
         }
     ],
     "packages-dev": [],

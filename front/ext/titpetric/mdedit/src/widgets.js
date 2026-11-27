@@ -19,7 +19,7 @@
 
 import { encode, encodeKey, parse as parseFrontmatter, rowLine } from "./frontmatter.js";
 import { format, parse } from "./table.js";
-import { tool } from "./util.js";
+import { cellText, tool } from "./util.js";
 
 // A table is a header row, the alignment row under it, and whatever follows.
 // Markdown draws nothing as a table without that second line, so neither
@@ -112,7 +112,7 @@ export function table(surface, markdown) {
 			cell.dataset.row = String(index);
 			cell.dataset.column = String(column);
 			cell.setAttribute("aria-label", `${surface.editor.texts.cell} ${index + 1}, ${column + 1}`);
-			cell.replaceChildren(...surface.cell(value));
+			cell.replaceChildren(...surface.view(value));
 			line.appendChild(cell);
 		});
 		grid.appendChild(line);
@@ -247,7 +247,7 @@ export function written(widget) {
 function tableWritten(widget) {
 	const { alignments } = parse(widget.dataset.block);
 	const rows = [...widget.querySelectorAll("tr")].map((line) =>
-		[...line.children].map((cell) => cell.textContent.replace(/\s+/g, " ").trim()),
+		[...line.children].map((cell) => cellText(cell).replace(NBSP, " ").replace(/^[^\S\n]+|[^\S\n]+$/g, "")),
 	);
 
 	return format({ rows, alignments });

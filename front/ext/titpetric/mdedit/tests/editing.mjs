@@ -210,6 +210,9 @@ ok(
 	broken.split("\n").length === 4 && !broken.includes("\n1one"),
 	JSON.stringify(broken),
 );
+ok("paste: and the lines go in as <br>", broken.includes("1one<br>two"), JSON.stringify(broken));
+const pastedCell = await page.evaluate(() => document.querySelector(".mdedit__widget--table td")?.innerText);
+ok("paste: the cell draws both lines", pastedCell === "1one\ntwo", JSON.stringify(pastedCell));
 
 // ── 3. the drawn table's bar ──────────────────────────────────────────────
 

@@ -1,10 +1,6 @@
-// Inline markdown to HTML: what fits inside one cell or one caption.
-//
-// The grid renders a cell with this, so a table reads as a table and not as
-// a column of pipes, the image panel renders its caption the same way, and
-// render.js runs it over the inside of every block. A table cell holds a
-// phrase, so the block constructs are render.js's half of the mapping and
-// not this one's.
+// Inline markdown to HTML, for a host that renders a cell or a caption.
+// A newline in the markdown is a `<br>`; the editor draws a cell's lines
+// with the document's own line renderer, so a heading or a list reads as one.
 //
 // Nothing is stripped. A link to any address is a link: the editor is for
 // an author writing their own document, and the server that takes the
@@ -40,6 +36,9 @@ export function renderInline(markdown) {
 		.replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "<strong>$2</strong>")
 		.replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<del>$1</del>")
 		.replace(/(^|[\s(])([*_])(?=\S)([^*_\n]*?\S)\2(?=[\s.,;:!?)]|$)/g, "$1<em>$3</em>");
+
+	// A newline in a cell is a <br>; a code span keeps its own characters.
+	text = text.replace(/\n/g, "<br>");
 
 	return text.replace(HELD, (match, index) => parts[Number(index)]);
 }

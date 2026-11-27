@@ -397,6 +397,11 @@
 	padding-right: 3.25rem;
 }
 
+/* A heading inside a table cell carries no level label, so it keeps its width. */
+.mdedit .mdedit__cell-line:is(.mdedit-h1, .mdedit-h2, .mdedit-h3, .mdedit-h4, .mdedit-h5, .mdedit-h6) {
+	padding-right: 0;
+}
+
 /* The hashes are on the page in marks mode, and they are what says the
    level there. */
 .mdedit--marks .mdedit__level { display: none; }
@@ -814,15 +819,23 @@ video.mdedit__media {
 	width: 100%;
 }
 
+/* A cell is the editor's view of its markdown, with the caret in it: the
+   face the document sets in, the lines drawn as the document draws them. */
 .mdedit__grid-table th,
 .mdedit__grid-table td {
 	border: 1px solid var(--mdedit-line);
-	padding: 0;
+	padding: 0.4em 0.5em;
 	vertical-align: top;
 	min-width: 6rem;
+	white-space: pre-wrap;
+	cursor: text;
+	font-family: var(--mdedit-prose-font);
+	font-size: var(--mdedit-size);
+	font-weight: 400;
+	line-height: var(--mdedit-leading);
 }
 
-.mdedit__grid-table th { background: color-mix(in srgb, var(--mdedit-line) 40%, transparent); }
+.mdedit__grid-table th { background: color-mix(in srgb, var(--mdedit-line) 40%, transparent); font-weight: 700; }
 
 /* A cell is laid out by the alignment row, in the grid as in the table the
    document draws: a heading the browser would centre of its own accord
@@ -832,54 +845,9 @@ video.mdedit__media {
 .mdedit__grid-table [data-align="center"] { text-align: center; }
 .mdedit__grid-table [data-align="right"] { text-align: right; }
 .mdedit__grid-table [data-focused] { box-shadow: inset 0 0 0 2px var(--mdedit-accent); }
-
-.mdedit__cell-view {
-	padding: 0.4em 0.5em;
-	min-height: 1.6em;
-	cursor: text;
-	/* The component names its own face here. Inheriting it leaves a cell in
-	   whatever the host page sets, which changes face the moment the field
-	   underneath takes over. */
-	font-family: var(--mdedit-prose-font);
-	font-size: var(--mdedit-size);
-	line-height: var(--mdedit-leading);
-}
-.mdedit__cell-view img { max-width: 8rem; height: auto; vertical-align: middle; }
-.mdedit__cell-view code {
-	font-family: var(--mdedit-font);
-	font-size: 0.9em;
-	background: var(--mdedit-code);
-	padding: 0.1em 0.3em;
-	border-radius: var(--mdedit-radius);
-}
-.mdedit__cell-view a { color: var(--mdedit-accent-text); }
-
-/* The field fills the cell it stands in and contributes no width of its own.
-   A textarea has an intrinsic width of twenty columns, and an auto table lays
-   its columns out on what the cells contribute, so the column holding the
-   caret came out the widest in the table and every click moved the widths.
-   Zero width contributes nothing; the minimum fills the cell. */
-.mdedit__grid-table textarea {
-	display: block;
-	box-sizing: border-box;
-	width: 0;
-	min-width: 100%;
-	border: 0;
-	margin: 0;
-	padding: 0.4em 0.5em;
-	resize: none;
-	overflow: hidden;
-	background: transparent;
-	color: var(--mdedit-ink);
-	font-family: var(--mdedit-font);
-	font-size: var(--mdedit-size);
-	line-height: var(--mdedit-leading);
-}
-
-.mdedit__grid-table textarea:focus { outline: none; }
-.mdedit__grid-table th textarea { font-weight: 700; }
-.mdedit__grid-table [data-align="center"] textarea { text-align: center; }
-.mdedit__grid-table [data-align="right"] textarea { text-align: right; }
+.mdedit__grid-table th:focus,
+.mdedit__grid-table td:focus { outline: none; }
+.mdedit__grid-table img { max-width: 8rem; height: auto; vertical-align: middle; }
 
 /* ── The table menu ───────────────────────────────────────────────────── */
 

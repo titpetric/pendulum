@@ -450,8 +450,8 @@ const across = await page.evaluate(() => {
 	const from = document.querySelector('.mdedit__widget--table [data-row="0"][data-column="0"]');
 	const to = document.querySelector('.mdedit__widget--table [data-row="1"][data-column="1"]');
 	const range = document.createRange();
-	range.setStart(from.firstChild, 0);
-	range.setEnd(to.firstChild, 2);
+	range.setStart(from, 0);
+	range.setEnd(to, to.childNodes.length);
 	document.getSelection().removeAllRanges();
 	document.getSelection().addRange(range);
 	return window.editor.selection;
@@ -471,6 +471,127 @@ ok(
 	inEscaped.read.start === past && inEscaped.read.end === past + 4 && inEscaped.read.text === "more",
 	JSON.stringify(inEscaped.read),
 );
+
+// ── 5. a line break in a cell ─────────────────────────────────────────────
+
+// The source spells a break <br>; the drawn cell holds the newline.
+await set("| dish | who |\n| --- | --- |\n| one<br/>two<BR>three | x |\n");
+await page.waitForTimeout(250);
+const breaks = await page.evaluate(() => {
+	const cell = document.querySelector('.mdedit__widget--table [data-row="1"][data-column="0"]');
+	return {
+		text: cell.innerText,
+		br: cell.querySelectorAll("br").length,
+		white: getComputedStyle(cell).whiteSpace,
+	};
+});
+ok("break: <br> variants draw as newlines", breaks.text === "one\ntwo\nthree", JSON.stringify(breaks));
+ok("break: each break is a <br> in the cell", breaks.br === 2, JSON.stringify(breaks));
+ok("break: the cell keeps the newline drawn", breaks.white === "pre-wrap", JSON.stringify(breaks));
+
+// Enter writes the break, and the row stays one line of source.
+await set("| a | b |\n| --- | --- |\n| one | two |\n");
+await page.waitForTimeout(200);
+await focus(1, 0);
+await page.keyboard.press("Enter");
+await page.keyboard.type("more");
+await page.waitForTimeout(200);
+const entered = await value();
+ok(
+	"break: Enter in a cell writes <br> and keeps the row",
+	/\|\s*one<br>more\s*\|/.test(entered) && entered.split("\n").filter((line) => line.startsWith("|")).length === 3,
+	JSON.stringify(entered),
+);
+const enteredText = await page.evaluate(
+	() => document.querySelector('.mdedit__widget--table [data-row="1"][data-column="0"]').innerText,
+);
+ok("break: and the cell draws two lines", enteredText === "one\nmore", JSON.stringify(enteredText));
+
+await page.keyboard.press("Shift+Enter");
+await page.keyboard.type("last");
+await page.waitForTimeout(200);
+ok("break: Shift-Enter writes a break too", (await value()).includes("one<br>more<br>last"), JSON.stringify(await value()));
+
+// A keyboard that reports the break as beforeinput alone takes the same path.
+await set("| a | b |\n| --- | --- |\n| one | two |\n");
+await page.waitForTimeout(200);
+const mobile = await page.evaluate(() => {
+	const cell = document.querySelector('.mdedit__widget--table [data-row="1"][data-column="0"]');
+	cell.focus();
+	const range = document.createRange();
+	range.selectNodeContents(cell);
+	range.collapse(false);
+	document.getSelection().removeAllRanges();
+	document.getSelection().addRange(range);
+	const event = new InputEvent("beforeinput", { inputType: "insertParagraph", bubbles: true, cancelable: true });
+	cell.dispatchEvent(event);
+	return { prevented: event.defaultPrevented, value: window.editor.value };
+});
+ok("break: a mobile insertParagraph writes <br>", mobile.prevented && mobile.value.includes("one<br>"), JSON.stringify(mobile));
+
+// A code span keeps the characters it holds, <br> included.
+await set("| a | b |\n| --- | --- |\n| `one<br>two` | x |\n");
+await page.waitForTimeout(200);
+const codeCell = await page.evaluate(
+	() => document.querySelector('.mdedit__widget--table [data-row="1"][data-column="0"]').textContent,
+);
+ok("break: a <br> inside a code span stays text", codeCell === "`one<br>two`" && !codeCell.includes("\n"), JSON.stringify(codeCell));
+await focus(1, 1);
+await page.keyboard.type("y");
+await page.waitForTimeout(200);
+ok("break: and another cell's edit keeps it literal", (await value()).includes("`one<br>two`"), JSON.stringify(await value()));
+
+// Each line of a cell reads as a line of the document: a heading, a list
+// item and the inline markdown around them.
+const BLOCKS = "| a | b |\n| --- | --- |\n| # Menu<br>- one<br>- two<br>**bold** | x |\n";
+await set(BLOCKS);
+await page.waitForTimeout(200);
+await page.evaluate(() => window.editor.toggleMarks(false));
+await page.waitForTimeout(150);
+const drawnBlocks = await page.evaluate(() => {
+	const cell = document.querySelector('.mdedit__widget--table [data-row="1"][data-column="0"]');
+	const heading = cell.querySelector(".mdedit-h1");
+	const lists = [...cell.querySelectorAll(".mdedit-list")];
+	return {
+		heading: heading?.textContent,
+		size: heading ? getComputedStyle(heading).fontSize : "",
+		bullets: lists.map((node) => getComputedStyle(node, "::before").content),
+		strong: [...(cell.querySelector(".mdedit-strong")?.childNodes ?? [])].find((node) => node.nodeType === 3)?.textContent,
+		value: window.editor.value,
+	};
+});
+ok("block: a heading in a cell draws as a heading", drawnBlocks.heading === "# Menu" && parseFloat(drawnBlocks.size) > 20, JSON.stringify(drawnBlocks));
+ok(
+	"block: each list item draws a bullet",
+	drawnBlocks.bullets.length === 2 && drawnBlocks.bullets.every((content) => content.includes(String.fromCharCode(0x2022))),
+	JSON.stringify(drawnBlocks.bullets),
+);
+ok("block: bold in a cell still reads bold", drawnBlocks.strong === "bold", JSON.stringify(drawnBlocks));
+ok("block: drawing the cell changes nothing", drawnBlocks.value === BLOCKS, JSON.stringify(drawnBlocks.value));
+await page.evaluate(() => window.editor.toggleMarks(true));
+
+// An offset in the source is a position in the cell's drawn text.
+const BREAKS = "| a | b |\n| --- | --- |\n| one<br>two | x |\n";
+await set(BREAKS);
+await page.waitForTimeout(250);
+const two = BREAKS.indexOf("two");
+const inBreakCell = await pick(two, two + 3);
+ok("break: an offset in the second line lands in the cell", inBreakCell.cell?.row === "1" && inBreakCell.cell?.column === "0", JSON.stringify(inBreakCell));
+ok(
+	"break: and reads back the same span",
+	inBreakCell.read.start === two && inBreakCell.read.text === "two",
+	JSON.stringify(inBreakCell.read),
+);
+const insideTag = await pick(BREAKS.indexOf("<br>") + 1);
+ok("break: an offset inside <br> lands in the cell", insideTag.cell?.row === "1" && insideTag.cell?.column === "0", JSON.stringify(insideTag));
+
+// A structural edit rewrites the row and keeps the break.
+await set(BREAKS);
+await page.waitForTimeout(200);
+await rightClick(1, 0);
+await click("row-add-below");
+await page.waitForTimeout(250);
+ok("break: a structural edit keeps the <br> in the source", (await value()).includes("one<br>two"), JSON.stringify(await value()));
 
 await browser.close();
 ok("the page stayed quiet", noise.length === 0, noise.slice(0, 3).join(" / "));

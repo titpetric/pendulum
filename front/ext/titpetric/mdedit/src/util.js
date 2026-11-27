@@ -156,6 +156,30 @@ export function dismiss({ open, element, close, signal, keep }) {
 	);
 }
 
+// SENTINEL is the zero-width space that gives an empty line a place for the caret.
+export const SENTINEL = String.fromCharCode(0x200b);
+
+// cellText answers a cell's markdown: a break is a newline, a placeholder nothing.
+export function cellText(node) {
+	let out = "";
+
+	for (const child of node.childNodes) {
+		if (child.nodeType === 3) {
+			// A zero-width space gives an empty line a place for the caret.
+			out += child.data.split(SENTINEL).join("");
+		} else if (child.nodeName === "BR") {
+			// A break with nothing after it is the browser holding a deleted line open.
+			if (!child.hasAttribute("data-placeholder") && child.nextSibling) {
+				out += "\n";
+			}
+		} else {
+			out += cellText(child);
+		}
+	}
+
+	return out;
+}
+
 // resolve reads an option that may be a value or a function answering one,
 // awaiting it either way: `params: {csrf}` and `params: async () => ({csrf})`
 // are both valid, and the second is how a host runs work (minting a token,

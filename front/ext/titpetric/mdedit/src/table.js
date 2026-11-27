@@ -9,10 +9,10 @@
 //
 // A cell holds markdown, so the grid carries the inline tools over it: bold,
 // italic, strikethrough, link and code run against whichever cell has the
-// caret.
+// caret. The cell itself is a CellView: the editor's own view drawing the
+// markdown, with the caret in the drawing and Source's moves over it.
 
-import { renderInline } from "./inline.js";
-import { Source } from "./source.js";
+import { CellView } from "./cell.js";
 import { TOOLBAR_INLINE, defaultTools } from "./tools.js";
 import { roving, tool } from "./util.js";
 
@@ -31,10 +31,58 @@ const RULE = /^\s*\|[\s:|-]*-[\s:|-]*\|?\s*$/;
 const PIPE = /(?<!\\)\|/;
 const LAST = /(?<!\\)\|\s*$/;
 
+// A line break inside a cell is <br>, read back as the newline it holds.
+const BREAK_AT = /^<br[ \t]*\/?>/i;
+
+// codeSpanEnd answers where the code span at `at` ends, or null for none.
+function codeSpanEnd(text, at) {
+	let ticks = 1;
+	while (text[at + ticks] === "`") {
+		ticks += 1;
+	}
+
+	const close = text.indexOf("`".repeat(ticks), at + ticks);
+	return close < 0 ? null : close + ticks;
+}
+
+// encodeBreaks writes a cell's newlines as the <br> markdown carries.
+export function encodeBreaks(text) {
+	return String(text).replace(/\r\n?/g, "\n").replace(/\n/g, "<br>");
+}
+
+// decodeBreaks reads each <br> as a newline, but not inside a code span.
+export function decodeBreaks(text) {
+	let out = "";
+	let at = 0;
+
+	while (at < text.length) {
+		if (text[at] === "`") {
+			const end = codeSpanEnd(text, at);
+			if (end !== null) {
+				out += text.slice(at, end);
+				at = end;
+				continue;
+			}
+		}
+
+		const br = text.slice(at).match(BREAK_AT);
+		if (br) {
+			out += "\n";
+			at += br[0].length;
+			continue;
+		}
+
+		out += text[at];
+		at += 1;
+	}
+
+	return out;
+}
+
 // cells splits one markdown row into its cells, outer pipes dropped.
 function cells(row) {
 	const trimmed = row.trim().replace(/^\|/, "").replace(LAST, "");
-	return trimmed.split(PIPE).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+	return trimmed.split(PIPE).map((cell) => decodeBreaks(cell.trim().replace(/\\\|/g, "|")));
 }
 
 // parse reads a block of pipe lines into rows and column alignments.
@@ -87,7 +135,7 @@ export function format({ rows, alignments }) {
 	// Every row to the one width, every pipe in a cell escaped: what goes
 	// back into the document has to read as the table it came from.
 	const written = (rows.length ? rows : [[]]).map((row) =>
-		alignments.map((_, column) => (row[column] ?? "").replace(/\|/g, "\\|")),
+		alignments.map((_, column) => encodeBreaks(row[column] ?? "").replace(/\|/g, "\\|")),
 	);
 	const widths = alignments.map((_, column) =>
 		Math.max(3, ...written.map((row) => row[column].length)),
@@ -199,9 +247,35 @@ function grid(markdown) {
 	return found;
 }
 
-// A cell draws an escaped pipe as the one character it stands for, so a
-// position in a cell counts \| once and a position in the block counts both.
-const drawn = (text) => text.replace(/\\\|/g, "|");
+// A position counts drawn characters: \| as one pipe and <br> as one newline.
+const drawn = (text) => decodeBreaks(text).replace(/\\\|/g, "|");
+
+// breakAt answers the <br> tag a position in one cell falls in, or null.
+function breakAt(text, offset) {
+	for (let at = 0; at < text.length; ) {
+		if (text[at] === "`") {
+			const end = codeSpanEnd(text, at);
+			if (end !== null) {
+				at = end;
+				continue;
+			}
+		}
+
+		const br = text.slice(at).match(BREAK_AT);
+		if (br) {
+			const end = at + br[0].length;
+			if (offset > at && offset <= end) {
+				return { start: at, end };
+			}
+			at = end;
+			continue;
+		}
+
+		at += 1;
+	}
+
+	return null;
+}
 
 // at answers which cell of a block one offset into it falls in, and where in
 // that cell's own text it stands, or null for an offset that stands in no
@@ -216,7 +290,17 @@ export function at(markdown, offset) {
 			continue;
 		}
 
-		const before = drawn(markdown.slice(cell.start, offset)).length;
+		const inside = offset - cell.start;
+		const tag = breakAt(cell.markdown, inside);
+		if (tag) {
+			return {
+				row: cell.row,
+				column: cell.column,
+				at: Math.min(drawn(cell.markdown.slice(0, tag.start)).length + 1, drawn(cell.markdown).length),
+			};
+		}
+
+		const before = drawn(cell.markdown.slice(0, inside)).length;
 
 		return { row: cell.row, column: cell.column, at: Math.min(before, drawn(cell.markdown).length) };
 	}
@@ -235,29 +319,30 @@ export function offsetAt(markdown, row, column, at) {
 	}
 
 	let index = 0;
-	for (let counted = 0; counted < at && index < cell.markdown.length; counted += 1) {
+	let counted = 0;
+	while (counted < at && index < cell.markdown.length) {
+		if (cell.markdown[index] === "`") {
+			const end = codeSpanEnd(cell.markdown, index);
+			if (end !== null) {
+				const step = Math.min(end - index, at - counted);
+				index += step;
+				counted += step;
+				continue;
+			}
+		}
+
+		const br = cell.markdown.slice(index).match(BREAK_AT);
+		if (br) {
+			index += br[0].length;
+			counted += 1;
+			continue;
+		}
+
 		index += cell.markdown.startsWith("\\|", index) ? 2 : 1;
+		counted += 1;
 	}
 
 	return cell.start + index;
-}
-
-// cellEditor is the small surface the inline tools act on: the same tool
-// functions the toolbar runs, pointed at one cell.
-function cellEditor(field) {
-	const source = new Source(field);
-
-	return {
-		source,
-		get selection() {
-			return source.selection;
-		},
-		focus: () => source.focus(),
-		wrap: (marker, placeholder) => source.wrap(marker, placeholder),
-		insert: (text, cursor, length) => source.insert(text, cursor, length),
-		insertBlock: (text, cursor, length) => source.insertBlock(text, cursor, length),
-		prefixLines: (marker) => source.prefixLines(marker),
-	};
 }
 
 export class TableGrid {
@@ -345,15 +430,185 @@ export class TableGrid {
 		this.stage.hidden = true;
 		this.stage.parentNode.insertBefore(this.element, this.stage.nextSibling);
 
+		this.listen();
 		this.paint();
-		this.element.addEventListener("keydown", (event) => {
-			if (event.key === "Escape") {
-				event.preventDefault();
-				this.close();
-			}
-		});
 
 		this.editor.emit("table", { open: true });
+	}
+
+	// listen binds the grid once, so a repaint replaces the cells and not
+	// the handlers over them.
+	listen() {
+		this.element.addEventListener("keydown", (event) => this.key(event));
+		this.element.addEventListener("beforeinput", (event) => this.before(event));
+		this.element.addEventListener("input", (event) => this.cellInput(event));
+		this.element.addEventListener("paste", (event) => this.paste(event));
+		this.element.addEventListener("focusin", (event) => this.focusIn(event));
+	}
+
+	key(event) {
+		if (event.isComposing) {
+			return;
+		}
+		if (event.key === "Escape") {
+			event.preventDefault();
+			this.close();
+			return;
+		}
+
+		const cell = this.cellAt(event.target);
+		if (!cell) {
+			return;
+		}
+
+		if (event.key === "Tab") {
+			event.preventDefault();
+			this.step(cell, event.shiftKey ? -1 : 1);
+			return;
+		}
+
+		// A selection across cells is no text to write over: the browser
+		// would take the boundary between two cells with it.
+		if (this.crossCell()) {
+			if (event.key === "Backspace" || event.key === "Delete" || event.key === "Enter") {
+				event.preventDefault();
+			}
+			return;
+		}
+
+		if (event.key === "Enter") {
+			event.preventDefault();
+			this.break(cell);
+			return;
+		}
+
+		const view = this.cellView(cell);
+		const { start, end } = view.selection;
+		if (event.key === "Backspace" && start === 0 && end === 0) {
+			event.preventDefault();
+		}
+		if (event.key === "Delete" && end === view.value.length && start === end) {
+			event.preventDefault();
+		}
+	}
+
+	// before stops the browser splitting a cell into blocks: one Enter is one
+	// newline, and the cell's lines are the editor's view of them.
+	before(event) {
+		const input = event.inputType;
+		if (!input.startsWith("insert") && !input.startsWith("delete")) {
+			return;
+		}
+		if (this.crossCell()) {
+			event.preventDefault();
+			return;
+		}
+		if (input === "insertParagraph" || input === "insertLineBreak") {
+			const cell = this.cellAt(event.target);
+			if (cell) {
+				event.preventDefault();
+				this.break(cell);
+			}
+		}
+	}
+
+	break(cell) {
+		const view = this.cellView(cell);
+		const { start, end } = view.selection;
+		view.replace(start, end, "\n", start + 1);
+	}
+
+	// cellInput redraws the cell the browser typed into, so a marker reads as
+	// the style it opens while it is typed, and writes the markdown back.
+	cellInput(event) {
+		if (event.isComposing) {
+			return;
+		}
+		const cell = this.cellAt(event.target);
+		if (!cell) {
+			return;
+		}
+
+		const view = this.cellView(cell);
+		const { start } = view.selection;
+		const text = view.value;
+		view.render(text);
+		view.select(Math.min(start, text.length));
+		this.cellChanged(cell, text);
+	}
+
+	paste(event) {
+		const cell = this.cellAt(event.target);
+		if (!cell) {
+			return;
+		}
+
+		event.preventDefault();
+		const text = (event.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
+		if (text === "") {
+			return;
+		}
+
+		const view = this.cellView(cell);
+		const { start, end } = view.selection;
+		view.replace(start, end, text, start + text.length);
+	}
+
+	focusIn(event) {
+		const cell = this.cellAt(event.target);
+		if (!cell) {
+			return;
+		}
+
+		this.focused = cell;
+		for (const node of this.element.querySelectorAll("[data-focused]")) {
+			node.removeAttribute("data-focused");
+		}
+		cell.setAttribute("data-focused", "");
+	}
+
+	cellAt(node) {
+		const element = node?.nodeType === 3 ? node.parentElement : node;
+		const cell = element?.closest?.("th, td");
+		return cell && this.body?.contains(cell) ? cell : null;
+	}
+
+	crossCell() {
+		const selection = document.getSelection();
+		if (!selection || selection.rangeCount === 0) {
+			return false;
+		}
+
+		const range = selection.getRangeAt(0);
+		const start = this.cellAt(range.startContainer);
+		const end = this.cellAt(range.endContainer);
+		return Boolean(start && end && start !== end);
+	}
+
+	step(cell, by) {
+		const cells = [...this.body.querySelectorAll("th, td")];
+		const next = cells[cells.indexOf(cell) + by];
+		if (next) {
+			this.focusCell(next);
+		}
+	}
+
+	cellView(cell) {
+		return new CellView(this.editor.source, cell, (text) => this.cellChanged(cell, text));
+	}
+
+	cellChanged(cell, text) {
+		this.table.rows[Number(cell.dataset.row)][Number(cell.dataset.column)] = text;
+		this.write();
+	}
+
+	// focusCell puts the caret in one cell, at its end unless `at` names a
+	// place.
+	focusCell(cell, at = null) {
+		this.focused = cell;
+		cell.focus();
+		const view = this.cellView(cell);
+		view.select(at ?? view.value.length);
 	}
 
 	buildBar() {
@@ -368,11 +623,14 @@ export class TableGrid {
 			const tool = this.tools[key];
 			bar.appendChild(
 				this.button(key, tool.label, tool.title, tool.icon, () => {
-					if (this.focused) {
-						tool.run(cellEditor(this.focused));
-						this.write();
-						this.focused.focus();
+					if (!this.focused) {
+						return;
 					}
+					const view = this.cellView(this.focused);
+					tool.run(view);
+					const { start, end } = view.selection;
+					this.focused.focus();
+					view.select(start, end);
 				}),
 			);
 		}
@@ -414,7 +672,8 @@ export class TableGrid {
 	}
 
 	// paint draws the grid from the parsed table. The first row is the
-	// header, as markdown reads it.
+	// header, as markdown reads it. Every cell is editable and drawn by the
+	// editor's own view, so a heading or a list in it reads as one.
 	paint() {
 		// The cell the writer stands in. Every row and column action
 		// repaints, and the next one acts on whichever cell holds the focus:
@@ -432,59 +691,14 @@ export class TableGrid {
 
 			row.forEach((value, column) => {
 				const cell = document.createElement(rowIndex === 0 ? "th" : "td");
+				cell.dataset.row = String(rowIndex);
+				cell.dataset.column = String(column);
 				cell.dataset.align = this.table.alignments[column];
+				cell.setAttribute("contenteditable", "true");
+				cell.spellcheck = rowIndex !== 0;
+				cell.setAttribute("aria-label", `${this.editor.texts.cell} ${rowIndex + 1}, ${column + 1}`);
+				cell.replaceChildren(...this.editor.source.view(value));
 
-				// A cell reads as the table it is in: the markdown renders
-				// where the caret is somewhere else, and the field under it
-				// takes over the moment the cell is clicked.
-				const view = document.createElement("div");
-				view.className = `${this.prefix}__cell-view`;
-				view.innerHTML = renderInline(value);
-
-				const field = document.createElement("textarea");
-				field.className = `${this.prefix}__cell-edit`;
-				field.rows = 1;
-				field.value = value;
-				field.spellcheck = rowIndex !== 0;
-				field.dataset.row = String(rowIndex);
-				field.dataset.column = String(column);
-				field.setAttribute("aria-label", `${this.editor.texts.cell} ${rowIndex + 1}, ${column + 1}`);
-
-				const show = (editing) => {
-					view.hidden = editing;
-					field.hidden = !editing;
-					if (editing) {
-						this.grow(field);
-					}
-				};
-
-				view.addEventListener("mousedown", (event) => {
-					event.preventDefault();
-					show(true);
-					field.focus();
-					field.setSelectionRange(field.value.length, field.value.length);
-				});
-
-				field.addEventListener("focus", () => {
-					this.focused = field;
-					for (const node of this.element.querySelectorAll("[data-focused]")) {
-						node.removeAttribute("data-focused");
-					}
-					cell.setAttribute("data-focused", "");
-				});
-				field.addEventListener("blur", () => {
-					view.innerHTML = renderInline(field.value);
-					show(false);
-					cell.removeAttribute("data-focused");
-				});
-				field.addEventListener("input", () => {
-					this.table.rows[rowIndex][column] = field.value;
-					this.grow(field);
-					this.write();
-				});
-
-				show(false);
-				cell.append(view, field);
 				line.appendChild(cell);
 			});
 
@@ -493,41 +707,29 @@ export class TableGrid {
 
 		this.body.replaceChildren(table);
 
-		const field = (held && this.fieldAt(held.row, held.column)) ?? this.body.querySelector("textarea");
-		if (field) {
-			field.hidden = false;
-			field.previousElementSibling.hidden = true;
-			// A field measures its own text off the page it is drawn on, so
-			// it is shown before it is grown and not the other way round.
-			this.grow(field);
-			field.focus();
+		const cell = (held && this.cellIn(held.row, held.column)) ?? this.body.querySelector("th, td");
+		if (cell) {
+			this.focusCell(cell);
 		}
 	}
 
-	// fieldAt answers the cell field at a row and a column, clamped to the
-	// grid as it now stands: a removed row or column leaves the writer on
-	// the nearest cell.
-	fieldAt(row, column) {
+	// cellIn answers the cell at a row and a column, clamped to the grid as
+	// it now stands: a removed row or column leaves the writer on the
+	// nearest cell.
+	cellIn(row, column) {
 		const at = Math.min(Math.max(row, 0), this.table.rows.length - 1);
 		const by = Math.min(Math.max(column, 0), this.table.alignments.length - 1);
 
-		return this.body.querySelector(`textarea[data-row="${at}"][data-column="${by}"]`);
-	}
-
-	// grow keeps a cell as tall as the text in it: a cell holds markdown,
-	// and markdown runs on.
-	grow(field) {
-		field.style.height = "auto";
-		field.style.height = `${field.scrollHeight}px`;
+		return this.body.querySelector(`[data-row="${at}"][data-column="${by}"]`);
 	}
 
 	// write puts the table back in the document and remembers the range it
 	// now occupies.
 	write() {
 		const markdown = format(this.table);
-		// Not at the caret: the writer is typing in a cell field of the
-		// grid's own, and a caret placed in the surface takes the focus with
-		// it, so the rest of what they type lands nowhere.
+		// Not at the caret: the writer is typing in a cell of the grid's
+		// own, and a caret placed in the surface takes the focus with it, so
+		// the rest of what they type lands nowhere.
 		this.editor.source.replace(this.range.start, this.range.end, markdown, false);
 		this.range.end = this.range.start + markdown.length;
 		this.editor.emit("change", { value: this.editor.value });

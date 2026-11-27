@@ -50,6 +50,8 @@
 			border: 1px solid var(--mdedit-line);
 			text-align: left;
 			vertical-align: top;
+			/* A cell holds a line break the source writes <br>. */
+			white-space: pre-wrap;
 		}
 
 		& th {

@@ -22,6 +22,7 @@ export { highlight, escapeHTML } from "./highlight.js";
 // screen read one language the same way.
 export { highlightCode, detectLanguage } from "./code.js";
 export { renderInline, alignImage, imageAlign, imageMarkdown } from "./inline.js";
+export { decodeBreaks, encodeBreaks } from "./table.js";
 export { defaultTools, TOOLBAR_FULL, TOOLBAR_INLINE } from "./tools.js";
 
 export const version = "0.1.0";

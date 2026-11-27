@@ -38,7 +38,6 @@ function main($argv) {
 	set_time_limit(0);
 
 	$http = new HTTP\Server($app->addr, $mux, 4, 64);
-
 	$http->listen();
 
 	register_shutdown_function(function() use ($http) {
@@ -99,7 +98,6 @@ class Mdedit {
 
 	function index($w, $r) {
 		$files = $this->files();
-
 		$this->head($w, "mdedit");
 		echo '<main class="page">', "\n";
 		echo "<h1>mdedit</h1>\n";
@@ -137,7 +135,6 @@ class Mdedit {
 		}
 
 		$body = file_get_contents($path);
-
 		$this->head($w, $file . " - mdedit");
 		echo '<main class="page page--wide">', "\n";
 		echo '<p class="crumbs"><a href="/">&larr; index</a> <code>', htmlspecialchars($file), "</code></p>\n";
@@ -345,7 +342,6 @@ class Mdedit {
 		}
 
 		$extension = strtolower(issetor(pathinfo($path)["extension"], ""));
-
 		$w->header()->set("Content-Type", issetor($this->types[$extension], "application/octet-stream"));
 		$w->write(file_get_contents($path));
 	}

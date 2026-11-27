@@ -328,6 +328,12 @@ export class MarkdownEditor {
 			return;
 		}
 
+		// A list line nests where it stands, the way a table of contents
+		// writes a level: Tab in, Shift-Tab out.
+		if (!this.code && this.source.nestList?.(event.shiftKey)) {
+			return;
+		}
+
 		const { text } = this.selection;
 		if (event.shiftKey) {
 			this.source.outdent();
@@ -472,10 +478,11 @@ export class MarkdownEditor {
 	}
 
 	// owns answers whether one of this editor's own fields holds the focus: a
-	// panel's draft, an address in the links table, a cell. The caret a
-	// writer is typing at is in there and not in the document.
+	// panel's draft, an address in the links table, a cell, the grid over a
+	// table. The caret a writer is typing at is in there and not in the
+	// document.
 	owns(node) {
-		return Boolean(node) && this.root.contains(node) && ["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName);
+		return Boolean(node) && this.root.contains(node) && (node.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName));
 	}
 
 	// toggleMarks shows or hides the marker characters. Shown, the document

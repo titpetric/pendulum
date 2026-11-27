@@ -63,7 +63,7 @@ Ctrl+B, Ctrl+I, Ctrl+Shift+X and Ctrl+Shift+S decorate the selection, and pressi
 
 The bar holds at the top of the window while the editor is in view, so a writer at the foot of a long document can still press a button about the line they are on, and it leaves with the editor's own foot, so it stands over nobody else's part of the page. `--mdedit-sticky` is how far down it holds, for a page whose own header is already there; `--mdedit-bar-position: static` turns it off.
 
-Tab writes a tab, and a selection of lines indents; Shift-Tab takes one level back off. In a drawn table Tab crosses the cells and grows the table at the foot of it, which [Tables](../README.md#tables) sets out. Escape first and the next Tab moves the focus on, which is the way out for anyone driving the page from the keyboard. `tab: false` leaves Tab to the browser.
+Tab on a list line nests it one level in two spaces, the indentation a table of contents writes; a run of selected items nests together, and Shift-Tab takes a level back off. Anywhere else Tab writes a tab, and a selection of lines indents. In a drawn table Tab crosses the cells and grows the table at the foot of it, which [Tables](../README.md#tables) sets out. Escape first and the next Tab moves the focus on, which is the way out for anyone driving the page from the keyboard. `tab: false` leaves Tab to the browser.
 
 `frontmatter: false` leaves a leading `---` block as markdown. A comment, a reply or a chat message holds no metadata. A host that exposes none passes it.
 
@@ -123,6 +123,16 @@ The `upload` event names its file and its `id`, so a host can follow one file fr
 ## Publishing the document
 
 The editor lays out images and players with its own stylesheet. The page that publishes the markdown needs the matching rules, or a picture the author floated left renders in the middle of the column.
+
+### Tables
+
+A table cell is one line of markdown, with `<br>` where the writer broke the line. The editor draws each line the way the document draws a line: a heading, a list item, a quote. A publisher decodes the breaks with `decodeBreaks` and renders the resulting lines as markdown; `encodeBreaks` writes them back.
+
+```js
+import { decodeBreaks } from "/mdedit/mdedit.min.js";
+
+const markdown = decodeBreaks("one<br>two"); // "one\ntwo"
+```
 
 ### Images
 

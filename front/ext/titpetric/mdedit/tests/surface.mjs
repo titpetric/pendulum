@@ -481,18 +481,16 @@ await page.click(".mdedit__tool--table");
 await page.waitForTimeout(150);
 const grid = await page.evaluate(() => ({
 	open: Boolean(document.querySelector(".mdedit__grid")),
-	cells: document.querySelectorAll(".mdedit__grid textarea").length,
+	cells: document.querySelectorAll(".mdedit__grid [data-row][data-column]").length,
+	editable: [...document.querySelectorAll(".mdedit__grid [data-row][data-column]")].every((cell) => cell.isContentEditable),
 	frame: document.querySelector(".mdedit__frame").hidden,
 }));
-ok("grid: the table tool still opens the grid over the block", grid.open && grid.cells > 0 && grid.frame, JSON.stringify(grid));
+ok("grid: the table tool still opens the grid over the block", grid.open && grid.cells > 0 && grid.editable && grid.frame, JSON.stringify(grid));
 
-const cell = page.locator(".mdedit__grid td textarea").first();
-await cell.evaluate((node) => {
-	node.hidden = false;
-	node.previousElementSibling.hidden = true;
-});
+const cell = page.locator(".mdedit__grid td").first();
 await cell.click();
-await cell.fill("from the grid");
+await page.keyboard.press("Control+a");
+await page.keyboard.type("from the grid");
 await page.waitForTimeout(150);
 ok("grid: a cell edit lands in the markdown", (await value()).includes("from the grid"), JSON.stringify((await value()).split("\n")[3] ?? ""));
 await page.click(".mdedit__tool--grid-done");
@@ -513,10 +511,12 @@ await page.evaluate(() => window.editor.source.select(2));
 await page.click(".mdedit__tool--table");
 await page.waitForTimeout(250);
 const spans = await page.evaluate(() => {
-	const view = [...document.querySelectorAll(".mdedit__grid .mdedit__cell-view")].find((node) => node.querySelector("code"));
+	const view = document.querySelector(".mdedit__grid .mdedit-code")?.closest("th, td");
+	const code = view?.querySelector(".mdedit-code");
+	const strong = view?.querySelector(".mdedit-strong");
 	return {
-		code: view?.querySelector("code")?.textContent,
-		strong: view?.querySelector("strong")?.textContent,
+		code: [...(code?.childNodes ?? [])].find((node) => node.nodeType === 3)?.textContent,
+		strong: [...(strong?.childNodes ?? [])].find((node) => node.nodeType === 3)?.textContent,
 		html: view?.innerHTML,
 	};
 });
@@ -529,6 +529,98 @@ ok("grid: and opening it over a table, then closing it, changes nothing",
 	(await value()) === "| a | b |\n| --- | --- |\n| `*x*` and **b** | plain |\n",
 	JSON.stringify(await value()));
 
+// A cell is one markdown line. Enter in the grid writes <br>, and the field
+// reads the newline back when the grid opens again.
+await set("| a | b |\n| --- | --- |\n| one | two |\n", 0);
+await page.waitForTimeout(200);
+await page.evaluate(() => window.editor.source.select(0));
+await page.click(".mdedit__tool--table");
+await page.waitForTimeout(250);
+await page.locator('.mdedit__grid [data-row="1"][data-column="0"]').click();
+await page.keyboard.press("End");
+await page.keyboard.press("Enter");
+await page.keyboard.type("three");
+await page.waitForTimeout(200);
+const gridEnter = await page.evaluate(() => ({
+	value: window.editor.value,
+	lines: window.editor.value.split("\n").filter((line) => line.startsWith("|")).length,
+	field: document.querySelector('.mdedit__grid [data-row="1"][data-column="0"]')?.innerText,
+}));
+ok("grid: Enter in a cell writes <br> and keeps the row", gridEnter.value.includes("one<br>three") && gridEnter.lines === 3, JSON.stringify(gridEnter));
+ok("grid: the field keeps the newline while the grid is open", gridEnter.field === "one\nthree", JSON.stringify(gridEnter.field));
+await page.click(".mdedit__tool--grid-done");
+await page.waitForTimeout(250);
+const gridBroken = await page.evaluate(() => ({
+	value: window.editor.value,
+	lines: window.editor.value.split("\n").filter((line) => line.startsWith("|")).length,
+	cell: document.querySelector('.mdedit__widget--table [data-row="1"][data-column="0"]')?.innerText,
+}));
+ok("grid: Done keeps the break in the source", gridBroken.value.includes("one<br>three") && gridBroken.lines === 3, JSON.stringify(gridBroken));
+ok("grid: and the drawn cell shows two lines", gridBroken.cell === "one\nthree", JSON.stringify(gridBroken.cell));
+
+// A multi-line paste into a grid cell is the same break, one cell over.
+await set("| a | b |\n| --- | --- |\n| one | two |\n", 0);
+await page.waitForTimeout(200);
+await page.evaluate(() => window.editor.source.select(0));
+await page.click(".mdedit__tool--table");
+await page.waitForTimeout(250);
+await page.evaluate(() => {
+	const cell = document.querySelector('.mdedit__grid [data-row="1"][data-column="0"]');
+	const range = document.createRange();
+	range.selectNodeContents(cell);
+	const selection = document.getSelection();
+	selection.removeAllRanges();
+	selection.addRange(range);
+	const data = new DataTransfer();
+	data.setData("text/plain", "alpha\nbeta");
+	cell.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+});
+await page.waitForTimeout(200);
+const gridPaste = await page.evaluate(() => ({
+	value: window.editor.value,
+	cell: document.querySelector('.mdedit__grid [data-row="1"][data-column="0"]')?.innerText,
+}));
+ok("grid: a multi-line paste writes one <br> and keeps the row",
+	gridPaste.value.includes("alpha<br>beta") && gridPaste.value.split("\n").filter((line) => line.startsWith("|")).length === 3,
+	JSON.stringify(gridPaste));
+ok("grid: and the cell draws both lines", gridPaste.cell === "alpha\nbeta", JSON.stringify(gridPaste.cell));
+await page.click(".mdedit__tool--grid-done");
+await page.waitForTimeout(200);
+
+// A source cell written with <br> opens as a newline; one in a code span
+// stays the text it is.
+await set("| a | b |\n| --- | --- |\n| one<br>two | `x<br>y` |\n", 0);
+await page.waitForTimeout(200);
+await page.evaluate(() => window.editor.source.select(0));
+await page.click(".mdedit__tool--table");
+await page.waitForTimeout(250);
+const gridRead = await page.evaluate(() => {
+	const field = (row, column) => document.querySelector(`.mdedit__grid [data-row="${row}"][data-column="${column}"]`)?.innerText;
+	return { one: field(1, 0), code: field(1, 1) };
+});
+ok("grid: a <br> in the source opens as a newline", gridRead.one === "one\ntwo", JSON.stringify(gridRead));
+ok("grid: and one in a code span stays literal", gridRead.code === "`x<br>y`", JSON.stringify(gridRead));
+await page.click(".mdedit__tool--grid-done");
+await page.waitForTimeout(200);
+
+// The view behind a cell reads it as a document too: a heading and a list
+// draw with the classes the document uses.
+await set("| a | b |\n| --- | --- |\n| # Menu<br>- one<br>- two | x |\n", 0);
+await page.waitForTimeout(200);
+await page.evaluate(() => window.editor.source.select(0));
+await page.click(".mdedit__tool--table");
+await page.waitForTimeout(250);
+const gridBlocks = await page.evaluate(() => {
+	const view = document.querySelector(".mdedit__grid .mdedit-h1")?.closest("th, td");
+	return {
+		heading: view?.querySelector(".mdedit-h1")?.textContent,
+		lists: view?.querySelectorAll(".mdedit-list").length ?? 0,
+	};
+});
+ok("grid: a heading and a list draw in the cell view", gridBlocks.heading === "# Menu" && gridBlocks.lists === 2, JSON.stringify(gridBlocks));
+await page.click(".mdedit__tool--grid-done");
+await page.waitForTimeout(200);
+
 // A cell field keeps its focus across the write: the edit is not at the
 // caret, and a caret placed in the surface would take the focus with it and
 // drop the rest of what is being typed.
@@ -540,15 +632,26 @@ await page.keyboard.type("header");
 await page.waitForTimeout(250);
 const gridTyped = await page.evaluate(() => ({
 	value: window.editor.value,
-	active: document.activeElement.className,
+	active: document.activeElement.closest?.("th, td")?.dataset.row,
 }));
-ok("grid: typing a word into a cell keeps every character", gridTyped.value.includes("| aheader |") && gridTyped.active === "mdedit__cell-edit",
+ok("grid: typing a word into a cell keeps every character", gridTyped.value.includes("| aheader |") && gridTyped.active === "0",
 	JSON.stringify(gridTyped));
+
+// The cell is drawn by the editor's view while it is typed, not only when
+// the grid opens: the marker closes into the style it writes.
+await page.keyboard.type("**bold**");
+await page.waitForTimeout(200);
+const gridLive = await page.evaluate(() => ({
+	value: window.editor.value,
+	strong: document.querySelector('.mdedit__grid [data-row="0"][data-column="0"] .mdedit-strong')?.textContent.includes("bold"),
+}));
+ok("grid: a marker typed in a cell draws as the style it opens",
+	gridLive.value.includes("aheader**bold**") && gridLive.strong === true, JSON.stringify(gridLive));
 
 // A row or a column action repaints the grid and has to leave the writer
 // where the writer left them: the next press acts on whichever cell holds
 // the focus.
-await page.locator(".mdedit__grid tr").nth(2).locator(".mdedit__cell-view").first().click();
+await page.locator('.mdedit__grid [data-row="2"][data-column="0"]').click();
 await page.waitForTimeout(150);
 await page.click(".mdedit__tool--row-add");
 await page.waitForTimeout(200);
@@ -566,7 +669,28 @@ const gridOrder = (await value())
 	.filter((line) => line.trim() !== "" && !line.includes("---"))
 	.map((line) => line.split("|")[1].trim());
 ok("grid: a row action leaves the writer in their own cell", gridHeld.row === "2" && gridHeld.column === "0", JSON.stringify(gridHeld));
-ok("grid: so the next one adds the row there too", gridOrder.join(",") === "aheader,c,e,,", JSON.stringify(gridOrder));
+ok("grid: so the next one adds the row there too", gridOrder.join(",") === "aheader**bold**,c,e,,", JSON.stringify(gridOrder));
+await page.click(".mdedit__tool--grid-done");
+await page.waitForTimeout(200);
+
+// The grid's own bar acts on the cell that holds the caret, and leaves the
+// writer in it for the next keystroke.
+await set("| a | b |\n| --- | --- |\n| word | x |\n", 0);
+await page.waitForTimeout(200);
+await page.click(".mdedit__tool--table");
+await page.waitForTimeout(200);
+await page.locator('.mdedit__grid [data-row="1"][data-column="0"]').click();
+await page.keyboard.press("Home");
+await page.keyboard.press("Shift+End");
+await page.click(".mdedit__grid .mdedit__tool--bold");
+await page.waitForTimeout(200);
+const gridTool = await page.evaluate(() => ({
+	value: window.editor.value,
+	cell: document.activeElement.closest?.("th, td")?.dataset.row,
+	strong: document.querySelector('.mdedit__grid [data-row="1"][data-column="0"] .mdedit-strong')?.textContent.includes("word"),
+}));
+ok("grid: its bar writes over the cell and keeps the caret there",
+	gridTool.value.includes("**word**") && gridTool.cell === "1" && gridTool.strong === true, JSON.stringify(gridTool));
 await page.click(".mdedit__tool--grid-done");
 await page.waitForTimeout(200);
 
@@ -592,7 +716,7 @@ ok("cell: Backspace takes a character out of the cell", cellBack.includes("|    
 	JSON.stringify(cellBack));
 
 const cellEnter = await inCell(() => page.keyboard.press("Enter"));
-ok("cell: Enter leaves the document alone", cellEnter === CELLS, JSON.stringify(cellEnter));
+ok("cell: Enter writes a break in the cell", cellEnter.includes("B<br>") && cellEnter.startsWith("intro\n\n"), JSON.stringify(cellEnter));
 
 const cellTab = await inCell(() => page.keyboard.press("Tab"));
 const tabbed = await page.evaluate(() => {
@@ -612,7 +736,7 @@ const cellPaste = await inCell(() =>
 		);
 	}),
 );
-ok("cell: a paste fills the cell, flattened to one line", cellPaste.includes("| Btwo lines ") && cellPaste.startsWith("intro\n\n"),
+ok("cell: a paste fills the cell and keeps its lines", cellPaste.includes("Btwo<br>lines") && cellPaste.startsWith("intro\n\n"),
 	JSON.stringify(cellPaste));
 
 const cellBold = await inCell(() => page.click(".mdedit__tool--bold"));
@@ -632,8 +756,8 @@ await page.waitForTimeout(180);
 await page.evaluate(() => {
 	const cells = document.querySelectorAll(".mdedit__widget th, .mdedit__widget td");
 	const range = document.createRange();
-	range.setStart(cells[0].firstChild, 0);
-	range.setEnd(cells[3].firstChild, 2);
+	range.setStart(cells[0], 0);
+	range.setEnd(cells[3], cells[3].childNodes.length);
 	const selection = document.getSelection();
 	selection.removeAllRanges();
 	selection.addRange(range);
@@ -991,19 +1115,14 @@ await page.waitForTimeout(150);
 await page.evaluate(() => document.querySelector(".mdedit__widget--table .mdedit__tool--grid")?.click());
 await page.waitForTimeout(200);
 const cellLayers = await page.evaluate(() =>
-	[...document.querySelectorAll(".mdedit__grid-table th, .mdedit__grid-table td")].map((cell) => {
-		const view = cell.querySelector(".mdedit__cell-view");
-		const field = cell.querySelector("textarea");
-		const shown = field && !field.hidden ? field : view;
-		return {
-			text: cell.textContent.trim(),
-			layers: [view, field].filter((node) => node && getComputedStyle(node).display !== "none").length,
-			clipped: shown.scrollHeight > Math.ceil(shown.getBoundingClientRect().height) + 1,
-			align: getComputedStyle(shown).textAlign,
-		};
-	}),
+	[...document.querySelectorAll(".mdedit__grid-table th, .mdedit__grid-table td")].map((cell) => ({
+		text: cell.textContent.trim(),
+		editable: cell.isContentEditable && !cell.querySelector("textarea, .mdedit__cell-view"),
+		clipped: cell.scrollHeight > Math.ceil(cell.getBoundingClientRect().height) + 1,
+		align: getComputedStyle(cell).textAlign,
+	})),
 );
-ok("grid: a cell draws one layer at a time", cellLayers.every((cell) => cell.layers === 1), JSON.stringify(cellLayers));
+ok("grid: a cell is one editable layer", cellLayers.every((cell) => cell.editable), JSON.stringify(cellLayers));
 ok("grid: and nothing in a cell is cut off", cellLayers.every((cell) => !cell.clipped), JSON.stringify(cellLayers));
 ok(
 	"grid: the alignment row lays the column out",

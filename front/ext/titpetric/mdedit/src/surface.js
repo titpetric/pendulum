@@ -12,9 +12,10 @@
 // writes to it. It keeps its name and its value, and the form and the no-JS
 // fallback go on working unchanged.
 
+import { locate, placeholder, within } from "./cell.js";
 import { canonical, highlightCode } from "./code.js";
 import { LEVELS, PREFIX, levelOf, prefixOf } from "./heading.js";
-import { FENCE, ITEM, inlineTokens, tokenise } from "./highlight.js";
+import { FENCE, ITEM, tokenise } from "./highlight.js";
 import { mediaKind } from "./inline.js";
 import { at as frontmatterAt, complete as frontmatterComplete, detect as frontmatterDetect, offsetAt as frontmatterOffset } from "./frontmatter.js";
 import { Source } from "./source.js";
@@ -23,7 +24,7 @@ import { Source } from "./source.js";
 // since `at` is what half the methods below call a local offset.
 import { at as cellAt, format, offsetAt as cellOffset, parse } from "./table.js";
 import { frontmatter, isWidget, runs, table, written } from "./widgets.js";
-import { tool } from "./util.js";
+import { SENTINEL, cellText, tool } from "./util.js";
 
 const ELEMENT = 1;
 const TEXT = 3;
@@ -35,11 +36,13 @@ const COALESCE = 700;
 // itself. Reading one of these back is reading a line break.
 const BLOCKS = new Set(["DIV", "P", "LI", "PRE", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6", "TR"]);
 
-const size = (node) => (node.nodeType === TEXT ? node.length : node.textContent.length);
-
 // A browser writes a no-break space where a trailing space would collapse.
 // Markdown has no use for one. The read turns it back into a space.
 const SPACE = /\u00a0/g;
+
+// One level of list nesting, and the two-space level a list of contents uses.
+const INDENT = /^(\t| {1,2})/;
+const NEST = "  ";
 
 // The tokens a line holds, with the ones that hold others flattened out: an
 // image is a token of its own holding the markers and the picture.
@@ -111,44 +114,6 @@ const embedKind = (parts) => {
 // The markdown one segment holds. A line holds its own characters; a widget
 // holds the lines it stands in place of.
 const read = (segment) => segment.dataset.block ?? segment.textContent.replace(SPACE, " ");
-
-// within answers how many of a segment's characters stand before one DOM
-// position in that segment.
-function within(root, container, offset) {
-	let total = 0;
-
-	if (container.nodeType === TEXT) {
-		total = offset;
-	} else {
-		for (let at = 0; at < offset && at < container.childNodes.length; at += 1) {
-			total += size(container.childNodes[at]);
-		}
-	}
-
-	for (let at = container; at && at !== root; at = at.parentNode) {
-		for (let sibling = at.previousSibling; sibling; sibling = sibling.previousSibling) {
-			total += size(sibling);
-		}
-	}
-
-	return total;
-}
-
-// locate answers the DOM position one offset into an element names.
-function locate(root, offset) {
-	let total = 0;
-	let last = null;
-
-	for (const node of textNodes(root)) {
-		if (offset <= total + node.length) {
-			return { node, offset: offset - total };
-		}
-		total += node.length;
-		last = node;
-	}
-
-	return last ? { node: last, offset: last.length } : { node: root, offset: 0 };
-}
 
 // cellOf answers the editable cell a node sits in, or null. A header, a group
 // row and a rich row carry no data-row and take no caret.
@@ -230,7 +195,7 @@ class Cell extends Source {
 	}
 
 	get value() {
-		return this.cell.textContent.replace(SPACE, " ");
+		return cellText(this.cell).replace(SPACE, " ");
 	}
 
 	set value(text) {
@@ -269,9 +234,7 @@ class Cell extends Source {
 		this.cell.focus(options);
 	}
 
-	// replace writes the cell again and the block with it. A cell is one line
-	// of one row. A newline in the arriving text becomes a space. Pasting
-	// many lines fills the cell and leaves the row whole.
+	// replace writes the cell and the block with it; a newline is a <br> break.
 	replace(start, end, text, selectFrom, selectTo) {
 		this.surface.commit();
 		this.surface.history.commit({
@@ -280,10 +243,13 @@ class Cell extends Source {
 		});
 
 		const value = this.value;
-		const insert = text.replace(/\s*\n\s*/g, " ");
+		const insert =
+			this.widget.dataset.kind === "frontmatter"
+				? String(text).replace(/\s*\n\s*/g, " ")
+				: String(text).replace(/\r\n?/g, "\n");
 		const next = value.slice(0, start) + insert + value.slice(end);
 
-		const nodes = this.widget.dataset.kind === "frontmatter" ? this.surface.plain(next) : this.surface.cell(next);
+		const nodes = this.widget.dataset.kind === "frontmatter" ? this.surface.plain(next) : this.surface.view(next);
 		this.cell.replaceChildren(...nodes);
 		this.widget.dataset.block = written(this.widget);
 
@@ -564,7 +530,7 @@ export class Surface extends Source {
 			delete element.dataset.in;
 			element.replaceChildren(...this.nodes([{ code: line, language: this.editor.language }]));
 			if (element.textContent === "") {
-				element.replaceChildren(document.createElement("br"));
+				element.replaceChildren(placeholder());
 			}
 			return null;
 		}
@@ -683,7 +649,7 @@ export class Surface extends Source {
 		// preview back.
 		element.toggleAttribute("data-source", this.sources.has(line));
 		if (element.textContent === "") {
-			element.replaceChildren(document.createElement("br"));
+			element.replaceChildren(placeholder());
 		}
 
 		return token.context;
@@ -694,7 +660,14 @@ export class Surface extends Source {
 
 		for (const token of tokens ?? []) {
 			if (token.text !== undefined) {
-				out.push(document.createTextNode(token.text));
+				// A newline draws a break; an empty part takes a sentinel for
+				// the caret.
+				token.text.split("\n").forEach((part, index) => {
+					if (index > 0) {
+						out.push(document.createElement("br"));
+					}
+					out.push(document.createTextNode(part === "" ? SENTINEL : part));
+				});
 				continue;
 			}
 			if (token.mark !== undefined) {
@@ -1028,16 +1001,100 @@ export class Surface extends Source {
 		this.replace(start, start + had, want, start + want.length);
 	}
 
-	// cell answers the nodes for one table cell: a cell holds markdown, and
-	// it reads here the way a line does.
-	cell(text) {
-		const nodes = this.nodes(inlineTokens(text));
-		return nodes.length ? nodes : [document.createElement("br")];
+	// nestList moves every selected list line one level in, in two spaces
+	// the way a table of contents writes it, or one level back out. It
+	// answers whether the selection is list lines outside a fence.
+	nestList(outdent) {
+		const { start, end, text } = this.lines();
+		const tail = text.endsWith("\n") ? "\n" : "";
+		const lines = text.split("\n");
+		if (tail) {
+			lines.pop();
+		}
+		if (!lines.length || !lines.every((line) => ITEM.test(line))) {
+			return false;
+		}
+
+		const range = this.live();
+		const segment = range && this.segmentOf(range.startContainer);
+		if (segment && "in" in segment.dataset) {
+			return false;
+		}
+
+		// A list already written in tabs nests in tabs; a new one nests in
+		// the two spaces a TOC uses.
+		const marks = lines.map((line) =>
+			outdent
+				? (line.match(INDENT)?.[0] ?? "")
+				: (line.match(/^[\t ]*/)[0].includes("\t") ? "\t" : NEST),
+		);
+		const widths = marks.map((mark) => mark.length);
+		const next = lines
+			.map((line, index) => (outdent ? line.slice(widths[index]) : marks[index] + line))
+			.join("\n")
+			.concat(tail);
+		if (next === text) {
+			return true;
+		}
+
+		const { start: at, end: to } = this.selection;
+		if (at !== to) {
+			this.replace(start, end, next, start, start + next.length);
+			return true;
+		}
+
+		const before = text.slice(0, at - start);
+		const index = before.split("\n").length - 1;
+		const column = before.length - (before.lastIndexOf("\n") + 1);
+		let caret = start;
+		for (let line = 0; line < index; line += 1) {
+			caret += lines[line].length + (outdent ? -widths[line] : widths[line]) + 1;
+		}
+		caret += Math.max(0, column + (outdent ? -widths[index] : widths[index]));
+
+		this.replace(start, end, next, caret);
+		return true;
+	}
+
+	// view answers the nodes for one markdown string: every line reads the
+	// way a line of the document does, a heading or a list included. A table
+	// cell is drawn by this, wherever it is edited.
+	view(text) {
+		const out = [];
+		let context = null;
+
+		String(text).split("\n").forEach((line, index) => {
+			if (index > 0) {
+				out.push(document.createElement("br"));
+			}
+
+			const token = tokenise(line, context);
+			context = token.context;
+
+			const part = document.createElement("span");
+			part.className = `${this.prefix}__cell-line ${this.prefix}-${token.name}`;
+
+			// A list item carries its own depth, as a line of the document does.
+			const indent = line.match(/^[\t ]*/)[0];
+			const depth = indent.includes("\t")
+				? indent.split("\t").length - 1
+				: Math.floor(indent.length / 2);
+			part.style.setProperty("--depth", String(depth));
+
+			part.replaceChildren(...this.nodes(token.children));
+			if (part.textContent === "" && !part.querySelector("img, video, audio")) {
+				part.appendChild(document.createTextNode(SENTINEL));
+			}
+			part.toggleAttribute("data-blank", line.trim() === "");
+			out.push(part);
+		});
+
+		return out;
 	}
 
 	// plain answers the nodes for one front matter cell.
 	plain(text) {
-		return text === "" ? [document.createElement("br")] : [document.createTextNode(text)];
+		return text === "" ? [placeholder()] : [document.createTextNode(text)];
 	}
 
 	contextOf(segment) {
@@ -1304,6 +1361,20 @@ export class Surface extends Source {
 			return;
 		}
 
+		// A phone reports the break as beforeinput; the cell takes it like Enter.
+		if (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak") {
+			const found = this.widgetAt();
+			if (found) {
+				event.preventDefault();
+				if (found.cell && found.widget.dataset.kind !== "frontmatter") {
+					const source = new Cell(this, found.widget, found.cell);
+					const { start, end } = source.selection;
+					source.replace(start, end, "\n", start + 1);
+				}
+				return;
+			}
+		}
+
 		if (!this.pending) {
 			this.pending = { value: this.value, caret: this.selection.start };
 		}
@@ -1399,8 +1470,8 @@ export class Surface extends Source {
 		const cell = cellOf(range.startContainer);
 		if (cell) {
 			const at = within(cell, range.startContainer, range.startOffset);
-			const text = cell.textContent.replace(SPACE, " ");
-			const nodes = widget.dataset.kind === "frontmatter" ? this.plain(text) : this.cell(text);
+			const text = cellText(cell).replace(SPACE, " ");
+			const nodes = widget.dataset.kind === "frontmatter" ? this.plain(text) : this.view(text);
 			cell.replaceChildren(...nodes);
 			this.place(cell, at);
 		}
@@ -1798,10 +1869,15 @@ export class Surface extends Source {
 			return;
 		}
 
-		// A cell of a markdown table is one line, so Enter writes nothing.
-		// Tab at the foot of the table is what adds a row.
+		// Enter writes a line break in the cell, which the block writes <br>.
 		if (event.key === "Enter") {
 			event.preventDefault();
+			if (widget.dataset.kind !== "frontmatter") {
+				const source = new Cell(this, widget, cell);
+				const { start, end } = source.selection;
+				source.replace(start, end, "\n", start + 1);
+			}
+			return;
 		}
 
 		if (event.key === "Backspace" && this.backCell(widget, cell)) {
@@ -1836,7 +1912,7 @@ export class Surface extends Source {
 
 		const line = cell.closest("tr");
 		const first = cell === line.firstElementChild;
-		const bare = [...line.children].every((other) => other.textContent.trim() === "");
+		const bare = [...line.children].every((other) => cellText(other).replace(SPACE, " ").trim() === "");
 		const row = Number(cell.dataset.row ?? 0);
 
 		if (first && bare && row > 0) {
