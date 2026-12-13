@@ -98,16 +98,16 @@ tasks:
       - |
         rm -rf build
         mkdir -p build
-        for os in linux darwin windows; do
-          for arch in amd64 arm64; do
-            out=build/${{binary}}-$os-$arch
-            if [ "$os" = windows ]; then out=$out.exe; fi
-            echo "$out"
-            GOOS=$os GOARCH=$arch CGO_ENABLED=0 \
-              go build -trimpath -ldflags "${{ldflags}}" -o "$out" ./cmd/pendulum || exit 1
-          done
-        done
-        find build -type f
+      - for:
+          - os in ["linux", "darwin", "windows"]
+          - arch in ["amd64", "arm64"]
+        run: |
+          out=build/${{binary}}-${{os}}-${{arch}}
+          if [ "${{os}}" = windows ]; then out=$out.exe; fi
+          echo "$out"
+          GOOS=${{os}} GOARCH=${{arch}} CGO_ENABLED=0 \
+            go build -trimpath -ldflags "${{ldflags}}" -o "$out" ./cmd/pendulum
+      - find build -type f
 
   clean:
     desc: "Remove the build directory"
